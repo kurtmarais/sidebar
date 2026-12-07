@@ -703,3 +703,17 @@ def test_add_type_button_asks_for_a_name(app, win, monkeypatch):
     assert "School" in [t.label for t in TYPES.values()]
     assert dlg.table.rowCount() == 3
     calendar_panel.set_types({})
+
+
+def test_typed_entries_colour_the_day_number(app, win):
+    from datetime import date
+
+    from sidebar_app.calendar_panel import card_accent
+    win.db.add_calendar_entry(date(1990, 2, 10), "Anna", "pink", repeat="yearly", category="birthday")
+    win.db.add_calendar_entry(date(2027, 2, 15), "Plain note", "green")
+    win.db.add_calendar_entry(date(2027, 2, 20), "Camp", "teal", end_day=date(2027, 2, 22), category="t_trip")
+    win.calendar.select(date(2027, 2, 1))
+    h = win.calendar.grid.holidays
+    assert h[date(2027, 2, 10)] == card_accent("pink")
+    assert date(2027, 2, 15) not in h
+    assert all(h[date(2027, 2, d)] == card_accent("teal") for d in (20, 21, 22))

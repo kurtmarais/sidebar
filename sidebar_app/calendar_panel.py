@@ -206,7 +206,7 @@ class MonthGrid(QWidget):
         self.dots: dict[date, list[str]] = {}       # day -> colours (notes and due cards)
         self.marks: dict[date, str] = {}            # day -> colour of a plain mark
         self.ranges: list[tuple[date, date, str]] = []   # (first, last, colour) bands
-        self.holidays: dict[date, str] = {}         # day -> colour for the day number
+        self.holidays: dict[date, str] = {}         # day -> colour for the day number (typed entries)
         self._drop_day: date | None = None
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -794,10 +794,12 @@ class CalendarPanel(QFrame):
         marks: dict[date, str] = {}
         ranges: list[tuple[date, date, str]] = []
         holidays: dict[date, str] = {}
+        # Any entry with a type colours its day number; a public holiday wins
+        # when a day has several.
+        for e in sorted((e for e in entries if e.category), key=lambda e: e.category != "holiday"):
+            for i in range((e.end - e.date).days + 1):
+                holidays.setdefault(e.date + timedelta(days=i), card_accent(e.color))
         for e in entries:
-            if e.category == "holiday":
-                for i in range((e.end - e.date).days + 1):
-                    holidays.setdefault(e.date + timedelta(days=i), card_accent(e.color))
             if e.is_range:
                 ranges.append((e.date, e.end, card_accent(e.color)))
             elif e.text.strip():
