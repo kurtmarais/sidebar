@@ -57,9 +57,23 @@ def public_holidays(year: int) -> tuple[tuple[date, str], ...]:
             monday = d + timedelta(days=1)
             # Christmas on a Sunday: the Monday is already Day of Goodwill.
             if monday not in taken:
-                extra.append((monday, f"{name} (Monday holiday)"))
+                extra.append((monday, f"{name}{MONDAY_SUFFIX}"))
                 taken.add(monday)
     return tuple(sorted(days + extra))
+
+
+MONDAY_SUFFIX = " (Monday holiday)"
+FIXED_NAMES = frozenset(name for _m, _d, name in FIXED)
+
+
+def base_name(name: str) -> str:
+    """The holiday a Monday holiday stands in for ("Freedom Day (Monday holiday)" -> "Freedom Day")."""
+    return name[:-len(MONDAY_SUFFIX)] if name.endswith(MONDAY_SUFFIX) else name
+
+
+def same_date_every_year(name: str) -> bool:
+    """True for the fixed-date holidays; False for Easter ones and Monday holidays."""
+    return name in FIXED_NAMES
 
 
 def holidays_between(start: date, end: date) -> list[tuple[date, str]]:

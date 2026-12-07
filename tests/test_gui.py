@@ -581,3 +581,72 @@ def test_calendar_shows_sa_holidays(app, win):
     win.s["sa_holidays"] = False
     win.calendar.select(date(2027, 3, 29))
     assert date(2027, 3, 29) not in win.calendar.grid.holidays
+
+
+def test_events_list_types_colours_and_holidays(app, win, monkeypatch):
+    from datetime import date
+
+    from sidebar_app import calendar_panel
+    from sidebar_app.calendar_panel import EventsDialog
+    bday = win.db.add_calendar_entry(date(1990, 5, 3), "Anna", "blue", repeat="yearly", category="birthday")
+    other = win.db.add_calendar_entry(date(2026, 5, 20), "Dentist", "green")
+    dlg = EventsDialog(win, win.calendar, 2026)
+
+    def row(text):
+        return next(i for i, e in enumerate(dlg.entries) if e.text == text)
+
+    names = [e.text for e in dlg.entries]
+    assert "Anna" in names and "Dentist" in names and "Freedom Day" in names and "Good Friday" in names
+    assert dlg.entries[row("Anna")].date == date(2026, 5, 3)          # shown in the list's year
+
+    # Change a type in place: becomes a yearly birthday in the birthday colour.
+    dlg.table.cellWidget(row("Dentist"), 2).setCurrentIndex(1)
+    app.processEvents()
+    e = win.db.calendar_entry(other.id)
+    assert e.category == "birthday" and e.yearly and e.color == "pink"
+
+    # Colour of a built-in holiday: saved for every year, its Monday holiday too.
+    dlg.set_color([dlg.entries[row("National Women's Day")]], "purple")
+    app.processEvents()
+    assert win.s["holiday_prefs"]["colors"]["National Women's Day"] == "purple"
+    assert dlg.entries[row("National Women's Day (Monday holiday)")].color == "purple"
+
+    # Hide a built-in holiday, then show it again.
+    dlg.delete_rows([row("Heritage Day")])
+    assert row("Heritage Day") in dlg.hidden
+    win.calendar.select(date(2027, 9, 24))
+    assert date(2027, 9, 24) not in win.calendar.grid.holidays
+    dlg.show_rows([row("Heritage Day")])
+    assert not dlg.hidden
+    win.calendar.refresh()
+    assert date(2027, 9, 24) in win.calendar.grid.holidays
+
+    # Changing a built-in holiday's type makes it your own entry (yearly for a fixed date).
+    dlg.set_type([dlg.entries[row("Youth Day")]], "")
+    app.processEvents()
+    own = [x for x in win.db.calendar_entries() if x.text == "Youth Day"]
+    assert len(own) == 1 and own[0].category == "" and own[0].yearly
+    assert all(not (x.id < 0 and x.text == "Youth Day") for x in dlg.entries)   # replaced, not doubled
+
+    # Moving a fixed holiday's date hides the built-in one; Easter ones only that year.
+    monkeypatch.setattr(calendar_panel.dialogs, "run", lambda d: QDialog.DialogCode.Accepted)
+    orig = calendar_panel.EntryDialog.values
+
+    def moved(self):
+        v = orig(self)
+        v["day"] = v["day"] + __import__("datetime").timedelta(days=1)
+        return v
+    monkeypatch.setattr(calendar_panel.EntryDialog, "values", moved)
+    dlg.edit_row(row("Workers' Day"))
+    dlg.edit_row(row("Good Friday"))
+    hidden = win.s["holiday_prefs"]["hidden"]
+    assert "Workers' Day" in hidden and "Good Friday@2026-04-03" in hidden
+    win.calendar.select(date(2027, 3, 26))
+    assert date(2027, 3, 26) in win.calendar.grid.holidays           # Good Friday 2027 untouched
+    win.calendar.select(date(2027, 5, 1))
+    assert date(2027, 5, 1) not in win.calendar.grid.holidays
+    assert date(2027, 5, 2) in win.calendar.grid.holidays            # your own Workers' Day
+
+    # Filter to birthdays only.
+    dlg.filter.setCurrentIndex(1)
+    assert {e.text for e in dlg.entries} == {"Anna", "Dentist"}

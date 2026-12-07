@@ -209,6 +209,16 @@ def stylesheet(p: Palette) -> str:
         background: {p.surface}; border: 1px solid {p.panel_border};
         border-radius: 6px; padding: 4px 6px;
     }}
+    QTableWidget {{
+        background: {p.surface}; color: {p.text}; border: 1px solid {p.panel_border};
+        border-radius: 6px; gridline-color: {p.panel_border};
+        selection-background-color: {p.selection}; selection-color: {p.text};
+    }}
+    QTableWidget QComboBox {{ border: none; border-radius: 0; padding: 2px 6px; }}
+    QHeaderView::section {{
+        background: {p.panel}; color: {p.muted}; border: none;
+        border-bottom: 1px solid {p.panel_border}; padding: 4px 6px; font-weight: 600;
+    }}
     QCalendarWidget QWidget {{ background: {p.surface}; alternate-background-color: {p.surface}; }}
     QCalendarWidget QAbstractItemView {{ selection-background-color: {p.strip}; }}
     """

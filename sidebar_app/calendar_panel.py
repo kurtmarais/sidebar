@@ -12,11 +12,12 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Callable
 
-from PySide6.QtCore import QLocale, QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QLocale, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel,
-    QMenu, QPlainTextEdit, QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QHeaderView, QMenu, QPlainTextEdit, QPushButton, QSpinBox, QTableWidget,
+    QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import dialogs, holidays_za
@@ -88,6 +89,39 @@ def upcoming_text(d: date, today: date, end: date | None = None) -> str:
     if n == 1:
         return "Tomorrow"
     return f"in {n} days · {short_day(d, today)}"
+
+
+def builtin_holidays(start: date, end: date, prefs: dict, own: list[CalEntry],
+                     include_hidden: bool = False) -> list[CalEntry]:
+    """South African public holidays from ``start`` to ``end`` as calendar entries
+    (id -1, uid = holiday name), with the colours and hiding from ``prefs``.
+    A holiday you entered yourself on the same day (any public holiday, or a
+    note with the holiday's name) replaces the built-in one."""
+    hidden = set(prefs.get("hidden") or [])
+    colors = prefs.get("colors") or {}
+    out = []
+    for d, name in holidays_za.holidays_between(start, end):
+        if not include_hidden and is_hidden(name, d, hidden):
+            continue
+        if any(e.date == d and (e.category == "holiday" or e.headline.casefold() == name.casefold())
+               for e in own):
+            continue
+        out.append(CalEntry(-1, name, d.isoformat(), name, colors.get(holidays_za.base_name(name), "red"),
+                            repeat="yearly" if holidays_za.same_date_every_year(name) else None,
+                            category="holiday"))
+    return out
+
+
+def is_hidden(name: str, d: date, hidden: set[str]) -> bool:
+    return name in hidden or f"{name}@{d.isoformat()}" in hidden
+
+
+def holiday_rule(name: str) -> str:
+    if holidays_za.same_date_every_year(name):
+        return "Every year"
+    if name.endswith(holidays_za.MONDAY_SUFFIX):
+        return "Sunday rule"
+    return "Easter"
 
 
 def _dot(color: str, size: int = 8) -> QLabel:
@@ -378,7 +412,7 @@ class EntryDialog(QDialog):
         box.button(QDialogButtonBox.Save).setProperty("primary", True)
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
-        if entry is not None:
+        if entry is not None and entry.id >= 0:
             delete = box.addButton("Delete", QDialogButtonBox.DestructiveRole)
             delete.clicked.connect(self._delete)
         lay.addWidget(box)
@@ -460,12 +494,17 @@ class CalendarPanel(QFrame):
         self.next_btn.setText("›")
         self.next_btn.setToolTip("Next month")
         self.next_btn.clicked.connect(lambda: self.step(1))
-        for b in (self.prev_btn, self.next_btn):
+        self.list_btn = QToolButton()
+        self.list_btn.setToolTip("All events as a list: birthdays, public holidays and the rest")
+        self.list_btn.setIconSize(QSize(14, 14))
+        self.list_btn.clicked.connect(self.open_events)
+        for b in (self.prev_btn, self.next_btn, self.list_btn):
             b.setObjectName("calendarStep")
             b.setCursor(Qt.PointingHandCursor)
         head.addWidget(self.fold_btn)
         head.addWidget(self.title)
         head.addStretch(1)
+        head.addWidget(self.list_btn)
         head.addWidget(self.prev_btn)
         head.addWidget(self.next_btn)
         lay.addLayout(head)
@@ -538,25 +577,29 @@ class CalendarPanel(QFrame):
         self.changed.emit()
         self.select(v["day"])
 
-    def edit_entry(self, entry_id: int) -> None:
+    def edit_entry(self, entry_id: int, parent: QWidget | None = None, navigate: bool = True) -> bool:
         entry = self.db.calendar_entry(entry_id)
         if entry is None:
-            return
-        dlg = EntryDialog(self.window(), entry.date, entry, int(self.get_setting("calendar_lead_days") or 0))
+            return False
+        dlg = EntryDialog(parent or self.window(), entry.date, entry,
+                          int(self.get_setting("calendar_lead_days") or 0))
         if dialogs.run(dlg) != QDialog.DialogCode.Accepted:
-            return
+            return False
         if dlg.deleted:
             self.db.delete_calendar_entry(entry_id)
             self.changed.emit()
             self.refresh()
-            return
+            return True
         v = dlg.values()
         self.db.update_calendar_entry(entry_id, **v)
         self.changed.emit()
-        if v["repeat"] == "yearly" and v["day"].year != self.grid.selected.year:
+        if not navigate:
+            self.refresh()
+        elif v["repeat"] == "yearly" and v["day"].year != self.grid.selected.year:
             self.refresh()             # stay in this year; the stored date may be the year of birth
         else:
             self.select(v["day"])
+        return True
 
     def delete_entry(self, entry_id: int) -> None:
         self.db.delete_calendar_entry(entry_id)
@@ -567,13 +610,84 @@ class CalendarPanel(QFrame):
         menu = QMenu(self)
         menu.addAction("Edit…", lambda: self.edit_entry(entry_id))
         menu.addAction("Delete", lambda: self.delete_entry(entry_id))
+        menu.addSeparator()
+        menu.addAction("All events…", self.open_events)
         menu.exec(widget.mapToGlobal(pos))
+
+    def _holiday_menu(self, e: CalEntry, widget: QWidget, pos: QPoint) -> None:
+        menu = QMenu(self)
+        menu.addAction("Edit…", lambda: self.edit_holiday(e))
+        colours = menu.addMenu("Colour")
+        for key, (name, hex_) in CARD_COLORS.items():
+            colours.addAction(make_icon("dot", hex_), name, lambda k=key: self.set_holiday_color(e.text, k))
+        menu.addAction("Hide this holiday", lambda: self.hide_holiday(e.text))
+        menu.addSeparator()
+        menu.addAction("All events…", self.open_events)
+        menu.exec(widget.mapToGlobal(pos))
+
+    # ------------------------------------------------- built-in holidays
+    def holiday_prefs(self) -> dict:
+        prefs = self.get_setting("holiday_prefs") or {}
+        return {"hidden": list(prefs.get("hidden") or []), "colors": dict(prefs.get("colors") or {})}
+
+    def _save_prefs(self, prefs: dict) -> None:
+        self.put_setting("holiday_prefs", prefs)
+        self.refresh()
+
+    def set_holiday_color(self, name: str, color: str) -> None:
+        """Colour of a built-in holiday (and of its Monday holiday), every year."""
+        prefs = self.holiday_prefs()
+        prefs["colors"][holidays_za.base_name(name)] = color
+        self._save_prefs(prefs)
+
+    def hide_holiday(self, name: str, day: date | None = None) -> None:
+        """Hide a built-in holiday every year, or only on ``day``."""
+        prefs = self.holiday_prefs()
+        key = f"{name}@{day.isoformat()}" if day else name
+        if key not in prefs["hidden"]:
+            prefs["hidden"].append(key)
+        self._save_prefs(prefs)
+
+    def show_holiday(self, name: str, day: date) -> None:
+        prefs = self.holiday_prefs()
+        prefs["hidden"] = [k for k in prefs["hidden"] if k not in (name, f"{name}@{day.isoformat()}")]
+        self._save_prefs(prefs)
+
+    def adopt_holiday(self, e: CalEntry, **fields) -> CalEntry:
+        """Turn a built-in holiday into your own, editable entry. Fixed-date
+        holidays repeat every year; Easter and Monday holidays are for this
+        year only (they fall on other dates in other years)."""
+        v = {"day": e.date, "text": e.text, "color": e.color, "lead_days": None, "end_day": None,
+             "repeat": "yearly" if holidays_za.same_date_every_year(e.text) else None,
+             "category": "holiday"}
+        v.update(fields)
+        new = self.db.add_calendar_entry(**v)
+        if new.date != e.date or new.headline.casefold() != e.text.casefold():
+            # It no longer sits on the holiday's day under its name: hide the built-in one.
+            self.hide_holiday(e.text, None if holidays_za.same_date_every_year(e.text) else e.date)
+        self.changed.emit()
+        self.refresh()
+        return new
+
+    def edit_holiday(self, e: CalEntry, parent: QWidget | None = None) -> bool:
+        dlg = EntryDialog(parent or self.window(), e.date, e, int(self.get_setting("calendar_lead_days") or 0))
+        if dialogs.run(dlg) != QDialog.DialogCode.Accepted:
+            return False
+        self.adopt_holiday(e, **dlg.values())
+        return True
+
+    def open_events(self) -> None:
+        dlg = EventsDialog(self.window(), self, self.grid.year)
+        dialogs.run(dlg)
+        self.changed.emit()
+        self.refresh()
 
     # ------------------------------------------------------------- refresh
     def _update_head(self) -> None:
         g = self.grid
         self.title.setText(date(g.year, g.month, 1).strftime("%B %Y"))
         self.fold_btn.setIcon(make_icon("chevron_down" if self.is_open else "chevron_right", self.p.muted))
+        self.list_btn.setIcon(make_icon("checklist", self.p.muted))
         self.prev_btn.setVisible(self.is_open)
         self.next_btn.setVisible(self.is_open)
 
@@ -583,9 +697,7 @@ class CalendarPanel(QFrame):
         start, end = days[0], days[-1]
         entries = self.db.calendar_entries(start, end)
         if self.get_setting("sa_holidays"):
-            own = {e.date for e in entries if e.category == "holiday"}
-            entries += [CalEntry(-1, "", d.isoformat(), name, "red", category="holiday")
-                        for d, name in holidays_za.holidays_between(start, end) if d not in own]
+            entries += builtin_holidays(start, end, self.holiday_prefs(), entries)
             entries.sort(key=lambda e: e.day)
         cards = self.due_cards(start, end)
         dots: dict[date, list[str]] = {}
@@ -634,9 +746,10 @@ class CalendarPanel(QFrame):
             if e.lead_days is not None:
                 notes.append("heads-up on the day" if e.lead_days == 0 else f"heads-up {e.lead_days}d before")
             if e.id < 0:                     # built-in South African public holiday
-                row = self._row(card_accent(e.color), e.text, "Public holiday", lambda _=None: None, None)
-                row.setCursor(Qt.ArrowCursor)
-                row.setToolTip("South African public holiday (built in; turn off in Settings)")
+                row = self._row(card_accent(e.color), e.text, "Public holiday",
+                                lambda _=None, h=e: self.edit_holiday(h),
+                                lambda pos, w, h=e: self._holiday_menu(h, w, pos))
+                row.setToolTip("South African public holiday (built in) · click to edit · right-click for more")
                 self.items_box.addWidget(row)
                 continue
             self.items_box.addWidget(self._row(
@@ -695,6 +808,259 @@ class CalendarPanel(QFrame):
         self.grid.p = p
         self._update_head()
         self.grid.update()
+
+
+class EventsDialog(QDialog):
+    """Every event in a year as a list: change type and colour in place,
+    edit, delete, and edit, recolour or hide the built-in public holidays."""
+
+    FILTERS = (("All types", None), ("Birthdays", "birthday"), ("Public holidays", "holiday"),
+               ("No type", ""))
+    COLUMNS = ("Date", "Name", "Type", "Colour", "Repeats")
+
+    def __init__(self, parent: QWidget | None, panel: "CalendarPanel", year: int):
+        super().__init__(parent)
+        self.panel = panel
+        self.db = panel.db
+        self.year = year
+        self.entries: list[CalEntry] = []
+        self.hidden: set[int] = set()          # row numbers of hidden built-in holidays
+        self.setWindowTitle("Calendar events")
+        self.setMinimumSize(700, 480)
+        lay = QVBoxLayout(self)
+
+        top = QHBoxLayout()
+        prev_btn, next_btn = QToolButton(), QToolButton()
+        prev_btn.setText("‹")
+        next_btn.setText("›")
+        prev_btn.setToolTip("Previous year")
+        next_btn.setToolTip("Next year")
+        prev_btn.clicked.connect(lambda: self.set_year(self.year - 1))
+        next_btn.clicked.connect(lambda: self.set_year(self.year + 1))
+        self.year_label = QLabel()
+        self.year_label.setStyleSheet("font-weight: 700;")
+        top.addWidget(prev_btn)
+        top.addWidget(self.year_label)
+        top.addWidget(next_btn)
+        top.addStretch(1)
+        top.addWidget(QLabel("Show"))
+        self.filter = QComboBox()
+        for label, key in self.FILTERS:
+            self.filter.addItem(label, key)
+        self.filter.currentIndexChanged.connect(lambda _i: self.reload())
+        top.addWidget(self.filter)
+        lay.addLayout(top)
+
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        self.table.cellDoubleClicked.connect(lambda r, _c: self.edit_row(r))
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        self.table.itemSelectionChanged.connect(self._update_buttons)
+        lay.addWidget(self.table, 1)
+
+        hint = QLabel("Change a row's type or colour in place, or select several rows and right-click. "
+                      "Editing a built-in holiday makes it your own.")
+        hint.setProperty("muted", True)
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        buttons = QHBoxLayout()
+        self.add_btn = QPushButton("Add…")
+        self.edit_btn = QPushButton("Edit…")
+        self.delete_btn = QPushButton("Delete")
+        self.show_btn = QPushButton("Show again")
+        self.show_btn.setToolTip("Show the selected hidden public holidays again")
+        close = QPushButton("Close")
+        close.setProperty("primary", True)
+        self.add_btn.clicked.connect(self.add)
+        self.edit_btn.clicked.connect(lambda: self.edit_row(self.table.currentRow()))
+        self.delete_btn.clicked.connect(lambda: self.delete_rows(self.selected_rows()))
+        self.show_btn.clicked.connect(lambda: self.show_rows(self.selected_rows()))
+        close.clicked.connect(self.accept)
+        for b in (self.add_btn, self.edit_btn, self.delete_btn, self.show_btn):
+            buttons.addWidget(b)
+        buttons.addStretch(1)
+        buttons.addWidget(close)
+        lay.addLayout(buttons)
+        self.reload()
+
+    # ------------------------------------------------------------ contents
+    def set_year(self, year: int) -> None:
+        self.year = year
+        self.reload()
+
+    def reload(self) -> None:
+        self.year_label.setText(str(self.year))
+        start, end = date(self.year, 1, 1), date(self.year, 12, 31)
+        own: dict[int, CalEntry] = {}
+        for e in self.db.calendar_entries(start, end):
+            if e.id not in own or (e.date.year == self.year and own[e.id].date.year != self.year):
+                own[e.id] = e
+        entries = list(own.values())
+        builtin: list[CalEntry] = []
+        hidden_keys: set[str] = set()
+        if self.panel.get_setting("sa_holidays"):
+            prefs = self.panel.holiday_prefs()
+            builtin = builtin_holidays(start, end, prefs, entries, include_hidden=True)
+            hidden_keys = set(prefs["hidden"])
+        key = self.filter.currentData()
+        rows = [e for e in entries + builtin if key is None or e.category == key]
+        rows.sort(key=lambda e: (e.day, e.id < 0, e.text.casefold()))
+        self.entries = rows
+        self.hidden = {i for i, e in enumerate(rows) if e.id < 0 and is_hidden(e.text, e.date, hidden_keys)}
+
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(rows))
+        today = date.today()
+        muted = QColor(self.panel.p.muted)
+        for i, e in enumerate(rows):
+            when = f"{e.date:%a} {e.date.day} {e.date:%b}"
+            if e.is_range:
+                when += f" – {e.end:%a} {e.end.day} {e.end:%b}"
+            name = entry_title(e, full=True) + (" (hidden)" if i in self.hidden else "")
+            repeats = "Built in, " + holiday_rule(e.text).replace("Every", "every") if e.id < 0 else "Every year" if e.yearly else "Once"
+            for col, text in ((0, when), (1, name), (4, repeats)):
+                item = QTableWidgetItem(text)
+                if i in self.hidden:
+                    item.setForeground(muted)
+                if col == 1 and e.id < 0:
+                    item.setToolTip("South African public holiday, built in. Editing it makes it your own.")
+                if col == 0:
+                    item.setToolTip(range_text(e.date, e.end, today) if e.is_range else short_day(e.date, today))
+                self.table.setItem(i, col, item)
+
+            kind = QComboBox()
+            for k, (label, _c) in CAL_CATEGORIES.items():
+                kind.addItem(label, k)
+            kind.setCurrentIndex(max(0, kind.findData(e.category)))
+            kind.currentIndexChanged.connect(lambda _i, ent=e, w=kind: self.set_type([ent], w.currentData()))
+            self.table.setCellWidget(i, 2, kind)
+
+            colour = QComboBox()
+            for k, (label, hex_) in CARD_COLORS.items():
+                colour.addItem(make_icon("dot", hex_), label, k)
+            colour.setCurrentIndex(max(0, colour.findData(e.color)))
+            colour.currentIndexChanged.connect(lambda _i, ent=e, w=colour: self.set_color([ent], w.currentData()))
+            self.table.setCellWidget(i, 3, colour)
+        if not rows:
+            self.table.setRowCount(1)
+            empty = QTableWidgetItem("Nothing in this year.")
+            empty.setForeground(muted)
+            self.table.setItem(0, 1, empty)
+            self.entries = []
+        self._update_buttons()
+
+    def _later(self) -> None:
+        # Rebuilding the table from inside one of its combo boxes' signals would
+        # delete the combo box while it is still emitting; wait a moment.
+        QTimer.singleShot(0, self.reload)
+
+    def selected_rows(self) -> list[int]:
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        return [r for r in rows if r < len(self.entries)]
+
+    def _update_buttons(self) -> None:
+        rows = self.selected_rows()
+        self.edit_btn.setEnabled(len(rows) == 1)
+        self.delete_btn.setEnabled(bool(rows) and any(r not in self.hidden for r in rows))
+        self.delete_btn.setText("Hide" if rows and all(self.entries[r].id < 0 for r in rows) else "Delete")
+        self.show_btn.setVisible(any(r in self.hidden for r in rows))
+
+    # ------------------------------------------------------------- changes
+    def set_type(self, entries: list[CalEntry], key: str) -> None:
+        """New type; Birthday and Public holiday also repeat yearly in their own colour."""
+        for e in entries:
+            if e.category == key:
+                continue
+            fields: dict = {"category": key}
+            if key:
+                fields.update(repeat="yearly", color=CAL_CATEGORIES[key][1])
+            if e.id < 0:
+                fields.pop("repeat", None)
+                self.panel.adopt_holiday(e, **fields)
+            else:
+                self.db.update_calendar_entry(e.id, **fields)
+        self._later()
+
+    def set_color(self, entries: list[CalEntry], color: str) -> None:
+        for e in entries:
+            if e.id < 0:
+                self.panel.set_holiday_color(e.text, color)
+            else:
+                self.db.update_calendar_entry(e.id, color=color)
+        self._later()
+
+    def add(self) -> None:
+        day = date.today() if date.today().year == self.year else date(self.year, 1, 1)
+        dlg = EntryDialog(self, day, None, int(self.panel.get_setting("calendar_lead_days") or 0),
+                          str(self.panel.get_setting("calendar_last_color") or "blue"))
+        key = self.filter.currentData()
+        if key:
+            dlg.category.setCurrentIndex(max(0, dlg.category.findData(key)))
+        if dialogs.run(dlg) == QDialog.DialogCode.Accepted:
+            v = dlg.values()
+            self.db.add_calendar_entry(**v)
+            self.panel.put_setting("calendar_last_color", v["color"])
+            self.reload()
+
+    def edit_row(self, row: int) -> None:
+        if not 0 <= row < len(self.entries):
+            return
+        e = self.entries[row]
+        if e.id < 0:
+            self.panel.edit_holiday(e, self)
+        else:
+            self.panel.edit_entry(e.id, self, navigate=False)
+        self.reload()
+
+    def delete_rows(self, rows: list[int]) -> None:
+        own = [self.entries[r] for r in rows if self.entries[r].id >= 0]
+        builtin = [self.entries[r] for r in rows if self.entries[r].id < 0 and r not in self.hidden]
+        if own:
+            what = f"“{entry_title(own[0])}”" if len(own) == 1 else f"{len(own)} events"
+            if dialogs.message(self, "Delete", f"Delete {what}?", "question", ("Delete", "Cancel")) != "Delete":
+                return
+        for e in own:
+            self.db.delete_calendar_entry(e.id)
+        for e in builtin:
+            self.panel.hide_holiday(e.text)
+        self.reload()
+
+    def show_rows(self, rows: list[int]) -> None:
+        for r in rows:
+            if r in self.hidden:
+                e = self.entries[r]
+                self.panel.show_holiday(e.text, e.date)
+        self.reload()
+
+    def _menu(self, pos: QPoint) -> None:
+        rows = self.selected_rows()
+        if not rows:
+            return
+        entries = [self.entries[r] for r in rows]
+        menu = QMenu(self)
+        if len(rows) == 1:
+            menu.addAction("Edit…", lambda: self.edit_row(rows[0]))
+        types = menu.addMenu("Type")
+        for k, (label, _c) in CAL_CATEGORIES.items():
+            types.addAction(label, lambda k=k: self.set_type(entries, k))
+        colours = menu.addMenu("Colour")
+        for k, (label, hex_) in CARD_COLORS.items():
+            colours.addAction(make_icon("dot", hex_), label, lambda k=k: self.set_color(entries, k))
+        menu.addSeparator()
+        if any(r not in self.hidden for r in rows):
+            menu.addAction(self.delete_btn.text(), lambda: self.delete_rows(rows))
+        if any(r in self.hidden for r in rows):
+            menu.addAction("Show again", lambda: self.show_rows(rows))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
 
 class UpcomingBox(QFrame):
