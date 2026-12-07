@@ -285,3 +285,23 @@ def test_calendar_yearly_entries(tmp_path):
     stored = {e.text: (e.repeat, e.category, e.day) for e in other.calendar_entries()}
     assert stored["Mum"] == ("yearly", "birthday", "1960-01-02")
     assert stored["Once only"] == (None, "", "2026-12-25")
+
+
+# ------------------------------------------------- South African holidays
+def test_sa_public_holidays():
+    from datetime import date
+    from sidebar_app.holidays_za import easter_sunday, holidays_between, public_holidays
+    assert [easter_sunday(y) for y in (2024, 2025, 2026, 2027, 2038)] == [
+        date(2024, 3, 31), date(2025, 4, 20), date(2026, 4, 5), date(2027, 3, 28), date(2038, 4, 25)]
+    h26 = dict(public_holidays(2026))
+    assert len(h26) == 13                                   # 12 + the Monday after 9 Aug
+    assert h26[date(2026, 4, 3)] == "Good Friday" and h26[date(2026, 4, 6)] == "Family Day"
+    assert h26[date(2026, 8, 10)] == "National Women's Day (Monday holiday)"   # 9 Aug 2026 is a Sunday
+    # 2022: Christmas on a Sunday -> the Monday is already Day of Goodwill; the
+    # 27th that year was a once-off declaration, so it is not computed.
+    h22 = dict(public_holidays(2022))
+    assert h22[date(2022, 12, 26)] == "Day of Goodwill" and date(2022, 12, 27) not in h22
+    # 2023: New Year's Day on a Sunday -> Monday 2 Jan.
+    assert dict(public_holidays(2023))[date(2023, 1, 2)] == "New Year's Day (Monday holiday)"
+    assert [n for _, n in holidays_between(date(2026, 12, 1), date(2027, 1, 5))] == [
+        "Day of Reconciliation", "Christmas Day", "Day of Goodwill", "New Year's Day"]

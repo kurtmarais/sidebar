@@ -262,6 +262,7 @@ def test_settings_save_and_persist(app, win, monkeypatch, tmp_path):
         dlg.follow.setChecked(False)
         dlg.calendar.setChecked(False)
         dlg.lead.setValue(7)
+        dlg.sa_holidays.setChecked(False)
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(dialogs, "run", fill_and_save)
@@ -273,7 +274,7 @@ def test_settings_save_and_persist(app, win, monkeypatch, tmp_path):
         "show_quickbar": False, "focus_sound_url": "https://youtu.be/co7KgV2edvI",
         "focus_sound_name": "Cabin", "launch_app_path": r"C:\Tools\caffeine64.exe",
         "always_on_top": False, "hotkey_enabled": False, "follow_window": False,
-        "show_calendar": False, "calendar_lead_days": 7,
+        "show_calendar": False, "calendar_lead_days": 7, "sa_holidays": False,
     }
     assert win.title_label.text() == "Kurt's board"        # applied immediately
     assert win.p.name == "light" and win.quickbar.isHidden()
@@ -554,7 +555,7 @@ def test_calendar_birthday_category(app, win, monkeypatch):
     [e] = win.db.calendar_entries()
     assert (e.repeat, e.category) == ("yearly", "holiday")
     win.calendar.select(date(2031, 12, 25))
-    assert win.calendar.grid.holidays == {date(2031, 12, 25): card_accent("red")}
+    assert win.calendar.grid.holidays[date(2031, 12, 25)] == card_accent("red")
     texts = [lab.text() for lab in win.calendar.findChildren(QLabel) if not lab.isHidden()]
     assert "Christmas Day" in texts and "Public holiday" in texts
 
@@ -562,3 +563,21 @@ def test_calendar_birthday_category(app, win, monkeypatch):
     monkeypatch.setattr(calendar_panel.dialogs, "run", lambda dlg: QDialog.DialogCode.Accepted)
     win.calendar.edit_entry(e.id)
     assert win.calendar.grid.year == 2031
+
+
+def test_calendar_shows_sa_holidays(app, win):
+    from datetime import date
+    win.calendar.select(date(2027, 3, 26))                 # Good Friday 2027
+    assert date(2027, 3, 26) in win.calendar.grid.holidays
+    assert date(2027, 3, 29) in win.calendar.grid.holidays  # Family Day
+    texts = [lab.text() for lab in win.calendar.findChildren(QLabel) if lab.isVisibleTo(win.calendar)]
+    assert "Good Friday" in texts
+    # A holiday you entered yourself on the same day replaces the built-in one.
+    win.db.add_calendar_entry(date(2027, 3, 26), "Good Friday - office closed", "orange",
+                              repeat=None, category="holiday")
+    win.calendar.refresh()
+    texts = [lab.text() for lab in win.calendar.findChildren(QLabel) if lab.isVisibleTo(win.calendar)]
+    assert "Good Friday - office closed" in texts and "Good Friday" not in texts
+    win.s["sa_holidays"] = False
+    win.calendar.select(date(2027, 3, 29))
+    assert date(2027, 3, 29) not in win.calendar.grid.holidays

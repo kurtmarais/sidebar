@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QMenu, QPlainTextEdit, QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import dialogs
+from . import dialogs, holidays_za
 from .cards import CARD_MIME
 from .storage import CAL_CATEGORIES, CalEntry
 from .theme import CARD_COLORS, Palette, blend, card_accent, make_icon
@@ -582,6 +582,11 @@ class CalendarPanel(QFrame):
         days = self.grid.days()
         start, end = days[0], days[-1]
         entries = self.db.calendar_entries(start, end)
+        if self.get_setting("sa_holidays"):
+            own = {e.date for e in entries if e.category == "holiday"}
+            entries += [CalEntry(-1, "", d.isoformat(), name, "red", category="holiday")
+                        for d, name in holidays_za.holidays_between(start, end) if d not in own]
+            entries.sort(key=lambda e: e.day)
         cards = self.due_cards(start, end)
         dots: dict[date, list[str]] = {}
         marks: dict[date, str] = {}
@@ -628,6 +633,12 @@ class CalendarPanel(QFrame):
                 notes.append(range_text(e.date, e.end, today))
             if e.lead_days is not None:
                 notes.append("heads-up on the day" if e.lead_days == 0 else f"heads-up {e.lead_days}d before")
+            if e.id < 0:                     # built-in South African public holiday
+                row = self._row(card_accent(e.color), e.text, "Public holiday", lambda _=None: None, None)
+                row.setCursor(Qt.ArrowCursor)
+                row.setToolTip("South African public holiday (built in; turn off in Settings)")
+                self.items_box.addWidget(row)
+                continue
             self.items_box.addWidget(self._row(
                 card_accent(e.color), entry_title(e, full=True),
                 " · ".join(notes),

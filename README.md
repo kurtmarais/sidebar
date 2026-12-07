@@ -47,6 +47,7 @@ Dropping `.py`, `.js`, `.sql`, `.json` or `.txt` files creates a Code card.
 - Double-click a day (or **+ Add**) to put a note on it, or leave the text empty to just colour the day. Right-click a note to edit or delete it.
 - Tick **To** in the note to make it span several days (leave, trips); the days are highlighted as one band. New notes start in the colour you used last.
 - **Repeat every year** makes a note come back on the same date each year (29 Feb falls on 28 Feb in other years). Set **Type** to **Birthday** or **Public holiday** and it repeats automatically and takes that type's colour. A birthday entered with the year of birth shows the age it turns, e.g. *Mum (67)*. Public holidays show their date number in colour, like the Windows calendar.
+- **South African public holidays** are built in for every year, including Good Friday and Family Day (worked out from Easter) and the Monday holiday when a holiday falls on a Sunday. Once-off declared holidays (e.g. election days) aren't predictable, so add those yourself. A holiday you add on the same day replaces the built-in one. Turn them off under Settings → Calendar.
 - Notes with a due date show on their day as a dot in the card's colour. Drag a card onto a day to set its due date (its time is kept).
 - **Coming up**: tick *Show at the top of my notes* on a calendar note to list it at the top of your notes a chosen number of days before it starts (3 by default, changeable in Settings). A multi-day note stays there until its last day.
 - The calendar is the sidebar's own. It stays on this PC and is never synced to the phone, Outlook, Teams or Google. It is included in backups.
@@ -150,6 +151,7 @@ sidebar_app/
 supabase/migrations/ database tables and access rules for Supabase
 web/               the phone app (static files: deploy the folder as-is)
   calendar_panel.py  month calendar, day notes, Coming up
+  holidays_za.py   South African public holidays (incl. Easter-based)
   winplatform.py   Windows APIs: startup entry, hotkey, front window, DPAPI
   dialogs.py       settings and date pickers
   theme.py         colours, stylesheet, drawn icons

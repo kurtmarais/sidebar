@@ -52,6 +52,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "calendar_open": True,        # expanded (True) or folded to its header row
     "calendar_lead_days": 3,      # default heads-up for new calendar notes
     "calendar_last_color": "blue",  # colour of the last calendar note added
+    "sa_holidays": True,          # show South African public holidays in the calendar
 }
 
 

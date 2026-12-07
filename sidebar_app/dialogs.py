@@ -216,6 +216,9 @@ class SettingsDialog(QDialog):
         cal_row.addWidget(self.calendar)
         cal_row.addWidget(self.lead, 1)
         form.addRow("Calendar", cal_row)
+        self.sa_holidays = QCheckBox("Show South African public holidays")
+        self.sa_holidays.setChecked(bool(settings["sa_holidays"]))
+        form.addRow("", self.sa_holidays)
 
         self.on_top = QCheckBox("Keep above other windows")
         self.on_top.setChecked(bool(settings["always_on_top"]))
@@ -283,6 +286,7 @@ class SettingsDialog(QDialog):
             "follow_window": self.follow.isChecked(),
             "show_calendar": self.calendar.isChecked(),
             "calendar_lead_days": self.lead.value(),
+            "sa_holidays": self.sa_holidays.isChecked(),
         }
 
     def startup_enabled(self) -> bool:
