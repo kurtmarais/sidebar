@@ -99,6 +99,8 @@ def export_markdown(db: Database, path: Path) -> None:
         for e in entries:
             text = e.text.strip().replace("\n", " / ") or "(marked)"
             when = f"{e.date:%a %d %b %Y}" + (f" to {e.end:%a %d %b %Y}" if e.is_range else "")
+            if e.yearly:
+                when += " (every year)"
             lines.append(f"- {when}: {text}")
         lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")

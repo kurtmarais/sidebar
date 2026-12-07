@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from . import dialogs
 from .cards import CARD_MIME
-from .storage import CalEntry
+from .storage import CAL_CATEGORIES, CalEntry
 from .theme import CARD_COLORS, Palette, blend, card_accent, make_icon
 
 ROW_H = 24
@@ -70,6 +70,15 @@ def range_text(start: date, end: date, today: date) -> str:
     return f"{start.day} {start:%b} – {end.day} {end:%b}"
 
 
+def entry_title(e: CalEntry, full: bool = False) -> str:
+    """Title for lists; a birthday shows the age it turns when the first year is known."""
+    text = e.text.strip() if full else e.headline
+    title = text or ("Marked" if not e.category else CAL_CATEGORIES[e.category][0])
+    if e.category == "birthday" and e.yearly and e.years > 0:
+        title += f" ({e.years})"
+    return title
+
+
 def upcoming_text(d: date, today: date, end: date | None = None) -> str:
     if end is not None and end > d and d <= today:
         return "Ends today" if end == today else f"Now · until {short_day(end, today)}"
@@ -106,6 +115,7 @@ class MonthGrid(QWidget):
         self.dots: dict[date, list[str]] = {}       # day -> colours (notes and due cards)
         self.marks: dict[date, str] = {}            # day -> colour of a plain mark
         self.ranges: list[tuple[date, date, str]] = []   # (first, last, colour) bands
+        self.holidays: dict[date, str] = {}         # day -> colour for the day number
         self._drop_day: date | None = None
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -189,9 +199,11 @@ class MonthGrid(QWidget):
             elif not in_month:
                 color = QColor(pal.muted)
                 color.setAlphaF(0.55)
+            elif d in self.holidays:
+                color = QColor(self.holidays[d])
             else:
                 color = QColor(pal.text)
-            p.setFont(bold if d in (today, self.selected) else normal)
+            p.setFont(bold if d in (today, self.selected) or d in self.holidays else normal)
             p.setPen(color)
             p.drawText(circle, Qt.AlignCenter, str(d.day))
             dots = self.dots.get(d, [])[:MAX_DOTS]
@@ -326,6 +338,20 @@ class EntryDialog(QDialog):
         self.range.setChecked(bool(entry and entry.is_range))
         self._range_toggled(self.range.isChecked())
 
+        cat_row = QHBoxLayout()
+        cat_row.addWidget(QLabel("Type"))
+        self.category = QComboBox()
+        for key, (label, _c) in CAL_CATEGORIES.items():
+            self.category.addItem(label, key)
+        self.category.setCurrentIndex(max(0, self.category.findData(entry.category if entry else "")))
+        self.repeat = QCheckBox("Repeat every year")
+        self.repeat.setChecked(bool(entry and entry.yearly))
+        self.category.currentIndexChanged.connect(self._category_changed)
+        cat_row.addWidget(self.category)
+        cat_row.addWidget(self.repeat)
+        cat_row.addStretch(1)
+        lay.addLayout(cat_row)
+
         self.text = QPlainTextEdit(entry.text if entry else "")
         self.text.setPlaceholderText("Note for this day (leave empty to just mark the day)")
         self.text.setFixedHeight(84)
@@ -358,6 +384,13 @@ class EntryDialog(QDialog):
         lay.addWidget(box)
         self.text.setFocus()
 
+    def _category_changed(self, _i: int) -> None:
+        """Birthdays and public holidays repeat yearly and get their own colour."""
+        key = self.category.currentData()
+        if key:
+            self.repeat.setChecked(True)
+            self.color.setCurrentIndex(max(0, self.color.findData(CAL_CATEGORIES[key][1])))
+
     def _range_toggled(self, on: bool) -> None:
         self.end.setEnabled(on)
         self.from_label.setText("From" if on else "Day")
@@ -380,6 +413,8 @@ class EntryDialog(QDialog):
             "text": self.text.toPlainText().strip(),
             "color": self.color.currentData(),
             "lead_days": self.lead.value() if self.notify.isChecked() else None,
+            "repeat": "yearly" if self.repeat.isChecked() else None,
+            "category": self.category.currentData() or "",
         }
 
 
@@ -496,7 +531,8 @@ class CalendarPanel(QFrame):
             self.refresh()
             return
         v = dlg.values()
-        self.db.add_calendar_entry(v["day"], v["text"], v["color"], v["lead_days"], v["end_day"])
+        self.db.add_calendar_entry(v["day"], v["text"], v["color"], v["lead_days"], v["end_day"],
+                                   v["repeat"], v["category"])
         self.put_setting("calendar_last_color", v["color"])
         self.grid.selected = v["day"]
         self.changed.emit()
@@ -517,7 +553,10 @@ class CalendarPanel(QFrame):
         v = dlg.values()
         self.db.update_calendar_entry(entry_id, **v)
         self.changed.emit()
-        self.select(v["day"])
+        if v["repeat"] == "yearly" and v["day"].year != self.grid.selected.year:
+            self.refresh()             # stay in this year; the stored date may be the year of birth
+        else:
+            self.select(v["day"])
 
     def delete_entry(self, entry_id: int) -> None:
         self.db.delete_calendar_entry(entry_id)
@@ -547,7 +586,11 @@ class CalendarPanel(QFrame):
         dots: dict[date, list[str]] = {}
         marks: dict[date, str] = {}
         ranges: list[tuple[date, date, str]] = []
+        holidays: dict[date, str] = {}
         for e in entries:
+            if e.category == "holiday":
+                for i in range((e.end - e.date).days + 1):
+                    holidays.setdefault(e.date + timedelta(days=i), card_accent(e.color))
             if e.is_range:
                 ranges.append((e.date, e.end, card_accent(e.color)))
             elif e.text.strip():
@@ -559,6 +602,7 @@ class CalendarPanel(QFrame):
         self.grid.dots = dots
         self.grid.marks = marks
         self.grid.ranges = ranges
+        self.grid.holidays = holidays
         self.grid.update()
         self._fill_day([e for e in entries if e.covers(self.grid.selected)],
                        sorted((c for c in cards if c.day == self.grid.selected),
@@ -576,12 +620,16 @@ class CalendarPanel(QFrame):
         self.day_label.setText(f"{label} · {short_day(d, today)}" if label else short_day(d, today))
         for e in entries:
             notes = []
+            if e.category:
+                notes.append(CAL_CATEGORIES[e.category][0])
+            elif e.yearly:
+                notes.append("every year")
             if e.is_range:
                 notes.append(range_text(e.date, e.end, today))
             if e.lead_days is not None:
                 notes.append("heads-up on the day" if e.lead_days == 0 else f"heads-up {e.lead_days}d before")
             self.items_box.addWidget(self._row(
-                card_accent(e.color), e.text.strip() or "Marked",
+                card_accent(e.color), entry_title(e, full=True),
                 " · ".join(notes),
                 lambda _=None, i=e.id: self.edit_entry(i),
                 lambda pos, w, i=e.id: self._entry_menu(i, w, pos),
@@ -672,7 +720,7 @@ class UpcomingBox(QFrame):
             h.setContentsMargins(8, 4, 8, 4)
             h.setSpacing(8)
             h.addWidget(_dot(card_accent(e.color)), 0, Qt.AlignVCenter)
-            lab = QLabel(e.headline or "Marked day")
+            lab = QLabel(entry_title(e) if e.text.strip() or e.category else "Marked day")
             lab.setTextFormat(Qt.PlainText)
             h.addWidget(lab, 1)
             when = QLabel(upcoming_text(e.date, today, e.end))

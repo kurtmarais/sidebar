@@ -535,3 +535,30 @@ def test_calendar_range_and_last_colour(app, win, monkeypatch):
     monkeypatch.setattr(calendar_panel.dialogs, "run", single)
     win.calendar.edit_entry(e.id)
     assert win.db.calendar_entry(e.id).end_day is None
+
+
+def test_calendar_birthday_category(app, win, monkeypatch):
+    from datetime import date
+    from sidebar_app import calendar_panel
+    from sidebar_app.theme import card_accent
+
+    def fill(dlg):
+        assert not dlg.repeat.isChecked()
+        dlg.category.setCurrentIndex(dlg.category.findData("holiday"))
+        assert dlg.repeat.isChecked() and dlg.color.currentData() == "red"   # set by the type
+        dlg.text.setPlainText("Christmas Day")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(calendar_panel.dialogs, "run", fill)
+    win.calendar.add_entry(date(2025, 12, 25))
+    [e] = win.db.calendar_entries()
+    assert (e.repeat, e.category) == ("yearly", "holiday")
+    win.calendar.select(date(2031, 12, 25))
+    assert win.calendar.grid.holidays == {date(2031, 12, 25): card_accent("red")}
+    texts = [lab.text() for lab in win.calendar.findChildren(QLabel) if not lab.isHidden()]
+    assert "Christmas Day" in texts and "Public holiday" in texts
+
+    # Editing from 2031 keeps the view on 2031 even though it was stored in 2025.
+    monkeypatch.setattr(calendar_panel.dialogs, "run", lambda dlg: QDialog.DialogCode.Accepted)
+    win.calendar.edit_entry(e.id)
+    assert win.calendar.grid.year == 2031

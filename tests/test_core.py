@@ -206,7 +206,7 @@ def test_calendar_migration_from_v4(tmp_path):
     db.conn.commit()
     db.close()
     db = Database(tmp_path / "old.db")
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 7
     db.add_calendar_entry(__import__("datetime").date(2026, 12, 1), "ok")
     assert sqlite3.connect(tmp_path / "old.db").execute("SELECT text FROM calendar_entries").fetchone()[0] == "ok"
 
@@ -251,3 +251,37 @@ def test_calendar_ranges_storage(tmp_path):
     other = Database(tmp_path / "o.db")
     other.import_data(db.export_data())
     assert [e.end_day for e in other.calendar_entries() if e.text == "Holiday"] == ["2026-12-09"]
+
+
+def test_calendar_yearly_entries(tmp_path):
+    from datetime import date
+    from sidebar_app.calendar_panel import entry_title
+    db = Database(tmp_path / "y.db")
+    mum = db.add_calendar_entry(date(1960, 12, 9), "Mum", "pink", 3, repeat="yearly", category="birthday")
+    db.add_calendar_entry(date(2026, 12, 16), "Day of Reconciliation", "red", None,
+                          repeat="yearly", category="holiday")
+    db.add_calendar_entry(date(2024, 2, 29), "Leap", repeat="yearly")
+    db.add_calendar_entry(date(2026, 12, 25), "Once only")
+
+    dec27 = db.calendar_entries(date(2027, 12, 1), date(2027, 12, 31))
+    assert [(e.text, e.date) for e in dec27] == [("Mum", date(2027, 12, 9)),
+                                                 ("Day of Reconciliation", date(2027, 12, 16))]
+    assert entry_title(dec27[0]) == "Mum (67)" and dec27[0].id == mum.id
+    # Not shown before the year it was first entered; 29 Feb falls on 28 Feb otherwise.
+    assert db.calendar_entries(date(2025, 12, 1), date(2025, 12, 31))[0].text == "Mum"
+    assert all(e.text != "Day of Reconciliation" for e in db.calendar_entries(date(2025, 12, 1), date(2025, 12, 31)))
+    assert [e.date for e in db.calendar_entries(date(2027, 2, 1), date(2027, 2, 28))] == [date(2027, 2, 28)]
+    assert [e.date for e in db.calendar_entries(date(2028, 2, 1), date(2028, 2, 29))] == [date(2028, 2, 29)]
+
+    # Coming up uses the next occurrence, including across New Year.
+    assert [(e.text, e.date) for e in db.upcoming_entries(date(2026, 12, 7))] == [("Mum", date(2026, 12, 9))]
+    assert db.upcoming_entries(date(2026, 12, 10)) == []
+    db.update_calendar_entry(mum.id, day=date(1960, 1, 2))
+    assert [e.date for e in db.upcoming_entries(date(2026, 12, 31))] == [date(2027, 1, 2)]
+
+    # Backups keep repeat and category; stored rows stay as entered.
+    other = Database(tmp_path / "z.db")
+    other.import_data(db.export_data())
+    stored = {e.text: (e.repeat, e.category, e.day) for e in other.calendar_entries()}
+    assert stored["Mum"] == ("yearly", "birthday", "1960-01-02")
+    assert stored["Once only"] == (None, "", "2026-12-25")

@@ -10,12 +10,12 @@ import json
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Card types that sync to the phone (Supabase). Images, files and secrets stay on the PC.
 SYNC_TYPES = ("note", "checklist", "code", "links")
@@ -145,6 +145,22 @@ _COLUMNS = (
 )
 
 
+# Calendar note categories: key -> (label, default colour)
+CAL_CATEGORIES: dict[str, tuple[str, str]] = {
+    "": ("None", ""),
+    "birthday": ("Birthday", "pink"),
+    "holiday": ("Public holiday", "red"),
+}
+
+
+def _same_day_in(d: date, year: int) -> date:
+    """d moved to another year; 29 Feb becomes 28 Feb in non-leap years."""
+    try:
+        return d.replace(year=year)
+    except ValueError:
+        return d.replace(year=year, day=28)
+
+
 @dataclass
 class CalEntry:
     """A mark or note on one day, or a range of days, of the sidebar's calendar.
@@ -162,6 +178,30 @@ class CalEntry:
     created_at: float = 0.0
     updated_at: float = 0.0
     end_day: str | None = None
+    repeat: str | None = None       # None or "yearly"
+    category: str = ""              # "", "birthday" or "holiday"
+    first_day: str = ""             # for a yearly occurrence: the stored (first) day
+
+    @property
+    def yearly(self) -> bool:
+        return self.repeat == "yearly"
+
+    @property
+    def first(self) -> date:
+        return date.fromisoformat(self.first_day or self.day)
+
+    def in_year(self, year: int) -> "CalEntry":
+        """This yearly entry as it falls in ``year``."""
+        start = _same_day_in(self.first, year)
+        span = (self.end - self.date).days
+        return replace(self, day=start.isoformat(),
+                       end_day=(start + timedelta(days=span)).isoformat() if span else None,
+                       first_day=self.first.isoformat())
+
+    @property
+    def years(self) -> int:
+        """Years since the first occurrence (a birthday's age)."""
+        return self.date.year - self.first.year
 
     @property
     def date(self) -> date:
@@ -185,7 +225,8 @@ class CalEntry:
 
 def _entry_from_row(row: sqlite3.Row) -> CalEntry:
     return CalEntry(row["id"], row["uid"], row["day"], row["text"], row["color"], row["lead_days"],
-                    row["created_at"], row["updated_at"], row["end_day"])
+                    row["created_at"], row["updated_at"], row["end_day"], row["repeat"],
+                    row["category"] or "")
 
 
 def _card_from_row(row: sqlite3.Row) -> Card:
@@ -319,6 +360,12 @@ class Database:
         if version < 6:
             with self.conn:           # optional last day: entries can span a range of days
                 self.conn.execute("ALTER TABLE calendar_entries ADD COLUMN end_day TEXT")
+                self.conn.execute("PRAGMA user_version = 6")
+            version = 6
+        if version < 7:
+            with self.conn:           # yearly repeats and categories (birthdays, public holidays)
+                self.conn.execute("ALTER TABLE calendar_entries ADD COLUMN repeat TEXT")
+                self.conn.execute("ALTER TABLE calendar_entries ADD COLUMN category TEXT NOT NULL DEFAULT ''")
                 self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _seed(self) -> None:
@@ -612,31 +659,51 @@ class Database:
 
     # --------------------------------------------------------------- calendar
     def calendar_entries(self, start: date | None = None, end: date | None = None) -> list[CalEntry]:
-        """Entries touching ``start`` to ``end`` inclusive (all when not given), by first day."""
-        sql, args = "SELECT * FROM calendar_entries", []
-        if start and end:
-            sql += " WHERE day <= ? AND COALESCE(end_day, day) >= ?"
-            args = [end.isoformat(), start.isoformat()]
-        rows = self.conn.execute(sql + " ORDER BY day, id", args)
-        return [_entry_from_row(r) for r in rows]
+        """Entries touching ``start`` to ``end`` inclusive, by first day. Yearly
+        entries come back once per year they fall in, dated in that year.
+        Without a window: every stored entry as saved (for backups)."""
+        if not (start and end):
+            rows = self.conn.execute("SELECT * FROM calendar_entries ORDER BY day, id")
+            return [_entry_from_row(r) for r in rows]
+        rows = self.conn.execute(
+            "SELECT * FROM calendar_entries WHERE repeat IS NULL AND day <= ? AND COALESCE(end_day, day) >= ?",
+            (end.isoformat(), start.isoformat()))
+        out = [_entry_from_row(r) for r in rows]
+        for r in self.conn.execute("SELECT * FROM calendar_entries WHERE repeat = 'yearly' AND day <= ?",
+                                   (end.isoformat(),)):
+            e = _entry_from_row(r)
+            for year in range(max(start.year - 1, e.date.year), end.year + 1):
+                occ = e.in_year(year)
+                if occ.date <= end and occ.end >= start:
+                    out.append(occ)
+        out.sort(key=lambda e: (e.day, e.id))
+        return out
 
     def calendar_entry(self, entry_id: int) -> CalEntry | None:
         row = self.conn.execute("SELECT * FROM calendar_entries WHERE id = ?", (entry_id,)).fetchone()
         return _entry_from_row(row) if row else None
 
     def add_calendar_entry(self, day: date, text: str = "", color: str = "blue",
-                           lead_days: int | None = None, end_day: date | None = None) -> CalEntry:
+                           lead_days: int | None = None, end_day: date | None = None,
+                           repeat: str | None = None, category: str = "") -> CalEntry:
         now = time.time()
         end = end_day.isoformat() if end_day and end_day > day else None
         with self.conn:
             cur = self.conn.execute(
-                "INSERT INTO calendar_entries(uid, day, end_day, text, color, lead_days, created_at, updated_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                (uuid.uuid4().hex, day.isoformat(), end, text, color, lead_days, now, now))
+                "INSERT INTO calendar_entries(uid, day, end_day, text, color, lead_days, repeat, category, "
+                "created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, day.isoformat(), end, text, color, lead_days,
+                 "yearly" if repeat == "yearly" else None,
+                 category if category in CAL_CATEGORIES else "", now, now))
         return self.calendar_entry(cur.lastrowid)  # type: ignore[return-value]
 
     def update_calendar_entry(self, entry_id: int, **fields: Any) -> None:
-        allowed = {k: v for k, v in fields.items() if k in ("day", "end_day", "text", "color", "lead_days")}
+        allowed = {k: v for k, v in fields.items()
+                   if k in ("day", "end_day", "text", "color", "lead_days", "repeat", "category")}
+        if "repeat" in allowed and allowed["repeat"] != "yearly":
+            allowed["repeat"] = None
+        if "category" in allowed and allowed["category"] not in CAL_CATEGORIES:
+            allowed["category"] = ""
         for k in ("day", "end_day"):
             if isinstance(allowed.get(k), date):
                 allowed[k] = allowed[k].isoformat()
@@ -657,13 +724,25 @@ class Database:
             self.conn.execute("DELETE FROM calendar_entries WHERE id = ?", (entry_id,))
 
     def upcoming_entries(self, today: date | None = None) -> list[CalEntry]:
-        """Entries whose heads-up period has started and that haven't ended."""
+        """Entries whose heads-up period has started and that haven't ended
+        (for yearly entries: their next or current occurrence)."""
         today = today or date.today()
         rows = self.conn.execute(
-            "SELECT * FROM calendar_entries WHERE lead_days IS NOT NULL AND COALESCE(end_day, day) >= ? "
-            "AND julianday(day) - julianday(?) <= lead_days ORDER BY day, id",
+            "SELECT * FROM calendar_entries WHERE repeat IS NULL AND lead_days IS NOT NULL "
+            "AND COALESCE(end_day, day) >= ? AND julianday(day) - julianday(?) <= lead_days",
             (today.isoformat(), today.isoformat()))
-        return [_entry_from_row(r) for r in rows]
+        out = [_entry_from_row(r) for r in rows]
+        for r in self.conn.execute("SELECT * FROM calendar_entries WHERE repeat = 'yearly' "
+                                   "AND lead_days IS NOT NULL"):
+            e = _entry_from_row(r)
+            for year in range(max(today.year - 1, e.date.year), today.year + 2):
+                occ = e.in_year(year)
+                if occ.end >= today:
+                    if (occ.date - today).days <= (e.lead_days or 0):
+                        out.append(occ)
+                    break
+        out.sort(key=lambda e: (e.day, e.id))
+        return out
 
     # ---------------------------------------------------------------- backups
     def export_data(self, include_secrets: bool = False) -> dict:
@@ -682,7 +761,8 @@ class Database:
             "boards": [{"name": b.name, "position": b.position} for b in self.boards()],
             "cards": cards,
             "calendar": [{k: getattr(e, k) for k in ("uid", "day", "end_day", "text", "color",
-                                                     "lead_days", "created_at", "updated_at")}
+                                                     "lead_days", "repeat", "category",
+                                                     "created_at", "updated_at")}
                          for e in self.calendar_entries()],
             "settings": self.settings(),
         }
@@ -741,10 +821,12 @@ class Database:
                 except (TypeError, ValueError):
                     end = None
                 self.conn.execute(
-                    "INSERT INTO calendar_entries(uid, day, end_day, text, color, lead_days, created_at, "
-                    "updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO calendar_entries(uid, day, end_day, text, color, lead_days, repeat, category, "
+                    "created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (uid, day, end, str(e.get("text") or ""), str(e.get("color") or "blue"),
                      e.get("lead_days") if isinstance(e.get("lead_days"), int) else None,
+                     "yearly" if e.get("repeat") == "yearly" else None,
+                     e.get("category") if e.get("category") in CAL_CATEGORIES else "",
                      e.get("created_at", now), e.get("updated_at", now)))
                 have.add(uid)
         return added
