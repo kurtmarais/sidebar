@@ -206,7 +206,7 @@ def test_calendar_migration_from_v4(tmp_path):
     db.conn.commit()
     db.close()
     db = Database(tmp_path / "old.db")
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 6
     db.add_calendar_entry(__import__("datetime").date(2026, 12, 1), "ok")
     assert sqlite3.connect(tmp_path / "old.db").execute("SELECT text FROM calendar_entries").fetchone()[0] == "ok"
 
@@ -222,3 +222,32 @@ def test_calendar_helpers():
     assert upcoming_text(today, today) == "Today"
     assert upcoming_text(date(2026, 11, 26), today) == "Tomorrow"
     assert upcoming_text(date(2026, 11, 28), today) == "in 3 days · Sat 28 Nov"
+
+
+def test_calendar_ranges_storage(tmp_path):
+    from datetime import date, timedelta
+    from sidebar_app.calendar_panel import range_text, upcoming_text
+    db = Database(tmp_path / "r.db")
+    today = date(2026, 12, 7)
+    trip = db.add_calendar_entry(date(2026, 12, 5), "Trip", "teal", 2, end_day=date(2026, 12, 9))
+    db.add_calendar_entry(date(2026, 12, 20), "Odd", end_day=date(2026, 12, 20))   # same day: single
+    assert db.calendar_entries()[1].end_day is None
+    # Overlapping queries find a range that started before the window.
+    assert [e.text for e in db.calendar_entries(date(2026, 12, 8), date(2026, 12, 8))] == ["Trip"]
+    # Still "coming up" while it is going on, gone after it ends.
+    assert [e.text for e in db.upcoming_entries(today)] == ["Trip"]
+    assert db.upcoming_entries(date(2026, 12, 10)) == []
+    assert upcoming_text(trip.date, today, trip.end) == "Now · until Wed 9 Dec"
+    assert upcoming_text(trip.date, date(2026, 12, 9), trip.end) == "Ends today"
+    assert range_text(date(2026, 12, 5), date(2026, 12, 9), today) == "5–9 Dec"
+    assert range_text(date(2026, 11, 28), date(2026, 12, 3), today) == "28 Nov – 3 Dec"
+    # Editing the text keeps the range; an end before the start is dropped.
+    db.update_calendar_entry(trip.id, text="Holiday")
+    assert db.calendar_entry(trip.id).end == date(2026, 12, 9)
+    db.update_calendar_entry(trip.id, end_day=date(2026, 12, 1))
+    assert db.calendar_entry(trip.id).end_day is None
+    # Backups keep the range.
+    db.update_calendar_entry(trip.id, end_day=date(2026, 12, 9))
+    other = Database(tmp_path / "o.db")
+    other.import_data(db.export_data())
+    assert [e.end_day for e in other.calendar_entries() if e.text == "Holiday"] == ["2026-12-09"]

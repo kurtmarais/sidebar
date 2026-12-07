@@ -373,7 +373,9 @@ def test_calendar_add_entry_and_coming_up(app, win, monkeypatch):
 
     def fill(dlg):
         dlg.text.setPlainText("Mum's birthday")
+        assert not dlg.notify.isChecked() and not dlg.range.isChecked()   # defaults: off
         dlg.color.setCurrentIndex(dlg.color.findData("pink"))
+        dlg.notify.setChecked(True)
         dlg.lead.setValue(5)
         return QDialog.DialogCode.Accepted
 
@@ -482,3 +484,54 @@ def test_on_top_is_reasserted(app, win, monkeypatch):
     win.s["always_on_top"] = False
     win.ensure_on_top(force=True)
     assert len(calls) == 2                     # setting off: left alone
+
+
+def test_calendar_range_and_last_colour(app, win, monkeypatch):
+    from datetime import date, timedelta
+    from sidebar_app import calendar_panel
+    from sidebar_app.theme import card_accent
+    start = date.today() + timedelta(days=3)
+    seen = {}
+
+    def fill(dlg):
+        seen["color"] = dlg.color.currentData()
+        assert not dlg.end.isEnabled() and dlg.from_label.text() == "Day"
+        dlg.range.setChecked(True)
+        assert dlg.end.isEnabled() and dlg.from_label.text() == "From"
+        dlg.end.setDate(start + timedelta(days=4))
+        dlg.text.setPlainText("Leave")
+        dlg.color.setCurrentIndex(dlg.color.findData("green"))
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(calendar_panel.dialogs, "run", fill)
+    win.calendar.add_entry(start)
+    assert seen["color"] == "blue"                                  # first time: the default
+    [e] = win.db.calendar_entries()
+    assert (e.date, e.end, e.text) == (start, start + timedelta(days=4), "Leave")
+    assert Database(win.db.path).settings()["calendar_last_color"] == "green"
+
+    # Highlighted as one band; every day in it lists the note.
+    win.calendar.select(start + timedelta(days=2))
+    assert win.calendar.grid.ranges == [(start, start + timedelta(days=4), card_accent("green"))]
+    texts = [lab.text() for lab in win.calendar.findChildren(QLabel) if not lab.isHidden()]
+    assert "Leave" in texts
+    win.calendar.grid.grab()                                        # paints without errors
+
+    # The next new note starts with the last colour used.
+    def check(dlg):
+        seen["color"] = dlg.color.currentData()
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(calendar_panel.dialogs, "run", check)
+    win.calendar.add_entry(start)
+    assert seen["color"] == "green"
+
+    # Turning the range off makes it a single day again.
+    def single(dlg):
+        assert dlg.range.isChecked()
+        dlg.range.setChecked(False)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(calendar_panel.dialogs, "run", single)
+    win.calendar.edit_entry(e.id)
+    assert win.db.calendar_entry(e.id).end_day is None

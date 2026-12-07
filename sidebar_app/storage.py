@@ -15,7 +15,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Card types that sync to the phone (Supabase). Images, files and secrets stay on the PC.
 SYNC_TYPES = ("note", "checklist", "code", "links")
@@ -51,6 +51,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "show_calendar": True,        # month calendar at the bottom of the panel
     "calendar_open": True,        # expanded (True) or folded to its header row
     "calendar_lead_days": 3,      # default heads-up for new calendar notes
+    "calendar_last_color": "blue",  # colour of the last calendar note added
 }
 
 
@@ -146,10 +147,11 @@ _COLUMNS = (
 
 @dataclass
 class CalEntry:
-    """A mark or note on one day of the sidebar's calendar.
+    """A mark or note on one day, or a range of days, of the sidebar's calendar.
 
-    ``lead_days``: show it at the top of the notes this many days before
-    (0 = on the day only); ``None`` = never.
+    ``end_day``: last day of a range (``None`` = a single day).
+    ``lead_days``: show it at the top of the notes this many days before it
+    starts (0 = from the first day); ``None`` = never.
     """
     id: int
     uid: str
@@ -159,10 +161,22 @@ class CalEntry:
     lead_days: int | None = None
     created_at: float = 0.0
     updated_at: float = 0.0
+    end_day: str | None = None
 
     @property
     def date(self) -> date:
         return date.fromisoformat(self.day)
+
+    @property
+    def end(self) -> date:
+        return date.fromisoformat(self.end_day) if self.end_day else self.date
+
+    @property
+    def is_range(self) -> bool:
+        return self.end > self.date
+
+    def covers(self, d: date) -> bool:
+        return self.date <= d <= self.end
 
     @property
     def headline(self) -> str:
@@ -171,7 +185,7 @@ class CalEntry:
 
 def _entry_from_row(row: sqlite3.Row) -> CalEntry:
     return CalEntry(row["id"], row["uid"], row["day"], row["text"], row["color"], row["lead_days"],
-                    row["created_at"], row["updated_at"])
+                    row["created_at"], row["updated_at"], row["end_day"])
 
 
 def _card_from_row(row: sqlite3.Row) -> Card:
@@ -300,6 +314,11 @@ class Database:
                         updated_at REAL NOT NULL
                     )""")
                 self.conn.execute("CREATE INDEX IF NOT EXISTS idx_calendar_day ON calendar_entries(day)")
+                self.conn.execute("PRAGMA user_version = 5")
+            version = 5
+        if version < 6:
+            with self.conn:           # optional last day: entries can span a range of days
+                self.conn.execute("ALTER TABLE calendar_entries ADD COLUMN end_day TEXT")
                 self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _seed(self) -> None:
@@ -593,11 +612,11 @@ class Database:
 
     # --------------------------------------------------------------- calendar
     def calendar_entries(self, start: date | None = None, end: date | None = None) -> list[CalEntry]:
-        """Entries from ``start`` to ``end`` inclusive (all when not given), by day."""
+        """Entries touching ``start`` to ``end`` inclusive (all when not given), by first day."""
         sql, args = "SELECT * FROM calendar_entries", []
         if start and end:
-            sql += " WHERE day BETWEEN ? AND ?"
-            args = [start.isoformat(), end.isoformat()]
+            sql += " WHERE day <= ? AND COALESCE(end_day, day) >= ?"
+            args = [end.isoformat(), start.isoformat()]
         rows = self.conn.execute(sql + " ORDER BY day, id", args)
         return [_entry_from_row(r) for r in rows]
 
@@ -606,19 +625,26 @@ class Database:
         return _entry_from_row(row) if row else None
 
     def add_calendar_entry(self, day: date, text: str = "", color: str = "blue",
-                           lead_days: int | None = None) -> CalEntry:
+                           lead_days: int | None = None, end_day: date | None = None) -> CalEntry:
         now = time.time()
+        end = end_day.isoformat() if end_day and end_day > day else None
         with self.conn:
             cur = self.conn.execute(
-                "INSERT INTO calendar_entries(uid, day, text, color, lead_days, created_at, updated_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (uuid.uuid4().hex, day.isoformat(), text, color, lead_days, now, now))
+                "INSERT INTO calendar_entries(uid, day, end_day, text, color, lead_days, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, day.isoformat(), end, text, color, lead_days, now, now))
         return self.calendar_entry(cur.lastrowid)  # type: ignore[return-value]
 
     def update_calendar_entry(self, entry_id: int, **fields: Any) -> None:
-        allowed = {k: v for k, v in fields.items() if k in ("day", "text", "color", "lead_days")}
-        if isinstance(allowed.get("day"), date):
-            allowed["day"] = allowed["day"].isoformat()
+        allowed = {k: v for k, v in fields.items() if k in ("day", "end_day", "text", "color", "lead_days")}
+        for k in ("day", "end_day"):
+            if isinstance(allowed.get(k), date):
+                allowed[k] = allowed[k].isoformat()
+        if allowed.get("end_day"):
+            current = self.calendar_entry(entry_id)
+            start = allowed.get("day") or (current.day if current else allowed["end_day"])
+            if allowed["end_day"] <= start:
+                allowed["end_day"] = None           # a "range" of one day is just that day
         if not allowed:
             return
         allowed["updated_at"] = time.time()
@@ -631,10 +657,10 @@ class Database:
             self.conn.execute("DELETE FROM calendar_entries WHERE id = ?", (entry_id,))
 
     def upcoming_entries(self, today: date | None = None) -> list[CalEntry]:
-        """Entries whose heads-up period has started and whose day hasn't passed."""
+        """Entries whose heads-up period has started and that haven't ended."""
         today = today or date.today()
         rows = self.conn.execute(
-            "SELECT * FROM calendar_entries WHERE lead_days IS NOT NULL AND day >= ? "
+            "SELECT * FROM calendar_entries WHERE lead_days IS NOT NULL AND COALESCE(end_day, day) >= ? "
             "AND julianday(day) - julianday(?) <= lead_days ORDER BY day, id",
             (today.isoformat(), today.isoformat()))
         return [_entry_from_row(r) for r in rows]
@@ -655,8 +681,8 @@ class Database:
             "exported_at": time.time(),
             "boards": [{"name": b.name, "position": b.position} for b in self.boards()],
             "cards": cards,
-            "calendar": [{k: getattr(e, k) for k in ("uid", "day", "text", "color", "lead_days",
-                                                     "created_at", "updated_at")}
+            "calendar": [{k: getattr(e, k) for k in ("uid", "day", "end_day", "text", "color",
+                                                     "lead_days", "created_at", "updated_at")}
                          for e in self.calendar_entries()],
             "settings": self.settings(),
         }
@@ -709,10 +735,15 @@ class Database:
                     continue
                 if not uid or uid in have:
                     continue
+                end = e.get("end_day")
+                try:
+                    end = end if end and date.fromisoformat(end) > date.fromisoformat(day) else None
+                except (TypeError, ValueError):
+                    end = None
                 self.conn.execute(
-                    "INSERT INTO calendar_entries(uid, day, text, color, lead_days, created_at, updated_at) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?)",
-                    (uid, day, str(e.get("text") or ""), str(e.get("color") or "blue"),
+                    "INSERT INTO calendar_entries(uid, day, end_day, text, color, lead_days, created_at, "
+                    "updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                    (uid, day, end, str(e.get("text") or ""), str(e.get("color") or "blue"),
                      e.get("lead_days") if isinstance(e.get("lead_days"), int) else None,
                      e.get("created_at", now), e.get("updated_at", now)))
                 have.add(uid)

@@ -374,7 +374,7 @@ class SidebarWindow(QWidget):
         lay.addWidget(self.scroll, 1)
 
         # Month calendar (local only, never synced)
-        self.calendar = CalendarPanel(self.p, self.db, self._due_cards, self.s.get)
+        self.calendar = CalendarPanel(self.p, self.db, self._due_cards, self.s.get, self._put_setting)
         self.calendar.changed.connect(self._refresh_upcoming)
         self.calendar.open_card.connect(self.show_card)
         self.calendar.card_dropped.connect(self._card_to_day)

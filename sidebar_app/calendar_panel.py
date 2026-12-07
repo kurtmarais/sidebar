@@ -61,7 +61,18 @@ def short_day(d: date, today: date) -> str:
     return text if d.year == today.year else f"{text} {d.year}"
 
 
-def upcoming_text(d: date, today: date) -> str:
+def range_text(start: date, end: date, today: date) -> str:
+    """'7–11 Dec', '28 Nov – 3 Dec' or with years when they differ from this year."""
+    if start.year != end.year or start.year != today.year:
+        return f"{start.day} {start:%b} {start.year} – {end.day} {end:%b} {end.year}"
+    if start.month == end.month:
+        return f"{start.day}–{end.day} {end:%b}"
+    return f"{start.day} {start:%b} – {end.day} {end:%b}"
+
+
+def upcoming_text(d: date, today: date, end: date | None = None) -> str:
+    if end is not None and end > d and d <= today:
+        return "Ends today" if end == today else f"Now · until {short_day(end, today)}"
     n = (d - today).days
     if n <= 0:
         return "Today"
@@ -94,6 +105,7 @@ class MonthGrid(QWidget):
         self.week_start = first_weekday()
         self.dots: dict[date, list[str]] = {}       # day -> colours (notes and due cards)
         self.marks: dict[date, str] = {}            # day -> colour of a plain mark
+        self.ranges: list[tuple[date, date, str]] = []   # (first, last, colour) bands
         self._drop_day: date | None = None
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
@@ -135,11 +147,15 @@ class MonthGrid(QWidget):
             name = date(2024, 1, 1 + (self.week_start + i) % 7).strftime("%a")[:2]   # 1 Jan 2024 = Monday
             p.drawText(QRectF(i * w, 0, w, HEAD_H), Qt.AlignCenter, name)
 
+        days = self.days()
+        for first, last, color in self.ranges:
+            self._paint_range(p, days, first, last, color)
+
         normal = QFont(self.font())
         normal.setPointSizeF(9)
         bold = QFont(normal)
         bold.setBold(True)
-        for i, d in enumerate(self.days()):
+        for i, d in enumerate(days):
             r = self._cell(i)
             in_month = d.month == self.month
             cx, cy = r.center().x(), r.top() + 10
@@ -192,6 +208,29 @@ class MonthGrid(QWidget):
                     x += 5
         p.end()
 
+    def _paint_range(self, p: QPainter, days: list[date], first: date, last: date, color: str) -> None:
+        """A band behind the day numbers from ``first`` to ``last``, one piece per
+        week row; rounded only where the range really starts or ends."""
+        tint = QColor(blend(self.p.surface, color, 0.5 if self.p.name == "dark" else 0.4))
+        p.setPen(Qt.NoPen)
+        p.setBrush(tint)
+        for row in range(6):
+            week = days[row * 7:(row + 1) * 7]
+            cols = [c for c, d in enumerate(week) if first <= d <= last]
+            if not cols:
+                continue
+            a, b = self._cell(row * 7 + cols[0]), self._cell(row * 7 + cols[-1])
+            starts, ends = week[cols[0]] == first, week[cols[-1]] == last
+            top = a.top() + 1
+            left = a.center().x() - 11 if starts else a.left()
+            right = b.center().x() + 11 if ends else b.right()
+            band = QRectF(left, top, right - left, 20)
+            p.drawRoundedRect(band, 10, 10)
+            if not starts:      # square off the edge where the range carries on
+                p.drawRect(QRectF(left, top, 12, 20))
+            if not ends:
+                p.drawRect(QRectF(right - 12, top, 12, 20))
+
     # ---------------------------------------------------------------- mouse
     def mousePressEvent(self, e):  # noqa: N802
         if e.button() == Qt.LeftButton:
@@ -243,15 +282,18 @@ class MonthGrid(QWidget):
 class EntryDialog(QDialog):
     """Add or edit a calendar note. ``deleted`` is set when Delete is pressed."""
 
-    def __init__(self, parent: QWidget | None, day: date, entry: CalEntry | None, default_lead: int):
+    def __init__(self, parent: QWidget | None, day: date, entry: CalEntry | None, default_lead: int,
+                 default_color: str = "blue"):
         super().__init__(parent)
         self.deleted = False
         self.setWindowTitle("Edit calendar note" if entry else "Add to calendar")
-        self.setMinimumWidth(340)
+        self.setMinimumWidth(360)
         lay = QVBoxLayout(self)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("Day"))
+        self.from_label = QLabel("Day")
+        self.from_label.setMinimumWidth(34)
+        row.addWidget(self.from_label)
         self.day = QDateEdit()
         self.day.setCalendarPopup(True)
         self.day.setDisplayFormat("ddd d MMM yyyy")
@@ -261,9 +303,28 @@ class EntryDialog(QDialog):
         self.color = QComboBox()
         for key, (name, hex_) in CARD_COLORS.items():
             self.color.addItem(make_icon("dot", hex_), name, key)
-        self.color.setCurrentIndex(max(0, self.color.findData(entry.color if entry else "blue")))
+        self.color.setCurrentIndex(max(0, self.color.findData(entry.color if entry else default_color)))
         row.addWidget(self.color)
         lay.addLayout(row)
+
+        to_row = QHBoxLayout()
+        self.range = QCheckBox("To")
+        self.range.setMinimumWidth(34)
+        self.range.setToolTip("Make this note span several days")
+        self.end = QDateEdit()
+        self.end.setCalendarPopup(True)
+        self.end.setDisplayFormat("ddd d MMM yyyy")
+        start = entry.date if entry else day
+        self.end.setMinimumDate(start)
+        self.end.setDate(entry.end if entry and entry.is_range else start + timedelta(days=1))
+        self.day.dateChanged.connect(self._start_changed)
+        self.range.toggled.connect(self._range_toggled)
+        to_row.addWidget(self.range)
+        to_row.addWidget(self.end, 1)
+        to_row.addStretch(1)
+        lay.addLayout(to_row)
+        self.range.setChecked(bool(entry and entry.is_range))
+        self._range_toggled(self.range.isChecked())
 
         self.text = QPlainTextEdit(entry.text if entry else "")
         self.text.setPlaceholderText("Note for this day (leave empty to just mark the day)")
@@ -273,11 +334,12 @@ class EntryDialog(QDialog):
 
         lead = QHBoxLayout()
         self.notify = QCheckBox("Show at the top of my notes")
+        self.notify.setToolTip("Lists this note under Coming up, counting from its first day")
         self.lead = QSpinBox()
         self.lead.setRange(0, 365)
         self.lead.setSuffix(" days before")
         self.lead.setSpecialValueText("on the day")
-        on = entry.lead_days is not None if entry else True
+        on = entry.lead_days is not None if entry else False
         self.lead.setValue(entry.lead_days if entry and entry.lead_days is not None else default_lead)
         self.notify.setChecked(on)
         self.lead.setEnabled(on)
@@ -296,13 +358,25 @@ class EntryDialog(QDialog):
         lay.addWidget(box)
         self.text.setFocus()
 
+    def _range_toggled(self, on: bool) -> None:
+        self.end.setEnabled(on)
+        self.from_label.setText("From" if on else "Day")
+
+    def _start_changed(self, qd) -> None:
+        start = qd.toPython()
+        if self.end.date().toPython() <= start:
+            self.end.setDate(start + timedelta(days=1))
+        self.end.setMinimumDate(qd)
+
     def _delete(self) -> None:
         self.deleted = True
         self.accept()
 
     def values(self) -> dict:
+        start, end = self.day.date().toPython(), self.end.date().toPython()
         return {
-            "day": self.day.date().toPython(),
+            "day": start,
+            "end_day": end if self.range.isChecked() and end > start else None,
             "text": self.text.toPlainText().strip(),
             "color": self.color.currentData(),
             "lead_days": self.lead.value() if self.notify.isChecked() else None,
@@ -318,13 +392,15 @@ class CalendarPanel(QFrame):
     open_changed = Signal(bool)
 
     def __init__(self, p: Palette, db, due_cards: Callable[[date, date], list[DueCard]],
-                 get_setting: Callable[[str], object]):
+                 get_setting: Callable[[str], object],
+                 put_setting: Callable[[str, object], None] | None = None):
         super().__init__()
         self.setObjectName("calendar")
         self.p = p
         self.db = db
         self.due_cards = due_cards
         self.get_setting = get_setting
+        self.put_setting = put_setting or (lambda _k, _v: None)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
         lay.setSpacing(4)
@@ -414,12 +490,14 @@ class CalendarPanel(QFrame):
     # ------------------------------------------------------------- entries
     def add_entry(self, d: date) -> None:
         self.grid.selected = d
-        dlg = EntryDialog(self.window(), d, None, int(self.get_setting("calendar_lead_days") or 0))
+        dlg = EntryDialog(self.window(), d, None, int(self.get_setting("calendar_lead_days") or 0),
+                          str(self.get_setting("calendar_last_color") or "blue"))
         if dialogs.run(dlg) != QDialog.DialogCode.Accepted:
             self.refresh()
             return
         v = dlg.values()
-        self.db.add_calendar_entry(v["day"], v["text"], v["color"], v["lead_days"])
+        self.db.add_calendar_entry(v["day"], v["text"], v["color"], v["lead_days"], v["end_day"])
+        self.put_setting("calendar_last_color", v["color"])
         self.grid.selected = v["day"]
         self.changed.emit()
         self.select(v["day"])
@@ -468,8 +546,11 @@ class CalendarPanel(QFrame):
         cards = self.due_cards(start, end)
         dots: dict[date, list[str]] = {}
         marks: dict[date, str] = {}
+        ranges: list[tuple[date, date, str]] = []
         for e in entries:
-            if e.text.strip():
+            if e.is_range:
+                ranges.append((e.date, e.end, card_accent(e.color)))
+            elif e.text.strip():
                 dots.setdefault(e.date, []).append(card_accent(e.color))
             else:
                 marks.setdefault(e.date, card_accent(e.color))
@@ -477,8 +558,9 @@ class CalendarPanel(QFrame):
             dots.setdefault(c.day, []).append(card_accent(c.color))
         self.grid.dots = dots
         self.grid.marks = marks
+        self.grid.ranges = ranges
         self.grid.update()
-        self._fill_day([e for e in entries if e.date == self.grid.selected],
+        self._fill_day([e for e in entries if e.covers(self.grid.selected)],
                        sorted((c for c in cards if c.day == self.grid.selected),
                               key=lambda c: c.due_time or "99"))
 
@@ -486,16 +568,21 @@ class CalendarPanel(QFrame):
         while self.items_box.count():
             item = self.items_box.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         today = date.today()
         d = self.grid.selected
         label = "Today" if d == today else "Tomorrow" if d == today + timedelta(days=1) else ""
         self.day_label.setText(f"{label} · {short_day(d, today)}" if label else short_day(d, today))
         for e in entries:
+            notes = []
+            if e.is_range:
+                notes.append(range_text(e.date, e.end, today))
+            if e.lead_days is not None:
+                notes.append("heads-up on the day" if e.lead_days == 0 else f"heads-up {e.lead_days}d before")
             self.items_box.addWidget(self._row(
                 card_accent(e.color), e.text.strip() or "Marked",
-                "" if e.lead_days is None else
-                ("heads-up on the day" if e.lead_days == 0 else f"heads-up {e.lead_days}d before"),
+                " · ".join(notes),
                 lambda _=None, i=e.id: self.edit_entry(i),
                 lambda pos, w, i=e.id: self._entry_menu(i, w, pos),
                 muted_text=not e.text.strip()))
@@ -574,6 +661,7 @@ class UpcomingBox(QFrame):
         while self.rows.count():
             item = self.rows.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         for e in entries[: self.MAX_ROWS]:
             row = QFrame()
@@ -587,9 +675,9 @@ class UpcomingBox(QFrame):
             lab = QLabel(e.headline or "Marked day")
             lab.setTextFormat(Qt.PlainText)
             h.addWidget(lab, 1)
-            when = QLabel(upcoming_text(e.date, today))
+            when = QLabel(upcoming_text(e.date, today, e.end))
             when.setProperty("muted", True)
-            if e.date == today:
+            if e.date <= today:
                 when.setStyleSheet("font-weight: 700;")
             h.addWidget(when)
             row.mouseReleaseEvent = (lambda ev, d=e.date: self.day_clicked.emit(d)  # type: ignore

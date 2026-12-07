@@ -98,6 +98,7 @@ def export_markdown(db: Database, path: Path) -> None:
         lines += ["## Calendar", ""]
         for e in entries:
             text = e.text.strip().replace("\n", " / ") or "(marked)"
-            lines.append(f"- {e.date:%a %d %b %Y}: {text}")
+            when = f"{e.date:%a %d %b %Y}" + (f" to {e.end:%a %d %b %Y}" if e.is_range else "")
+            lines.append(f"- {when}: {text}")
         lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")

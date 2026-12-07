@@ -45,8 +45,9 @@ Dropping `.py`, `.js`, `.sql`, `.json` or `.txt` files creates a Code card.
 **Calendar**
 - A month view at the bottom of the sidebar. **‹ ›** or the mouse wheel change month; the month name jumps back to today; the arrow folds it down to one line.
 - Double-click a day (or **+ Add**) to put a note on it, or leave the text empty to just colour the day. Right-click a note to edit or delete it.
+- Tick **To** in the note to make it span several days (leave, trips); the days are highlighted as one band. New notes start in the colour you used last.
 - Notes with a due date show on their day as a dot in the card's colour. Drag a card onto a day to set its due date (its time is kept).
-- **Coming up**: a calendar note can appear at the top of your notes a chosen number of days before its day (default 3, set in Settings, and per note).
+- **Coming up**: tick *Show at the top of my notes* on a calendar note to list it at the top of your notes a chosen number of days before it starts (3 by default, changeable in Settings). A multi-day note stays there until its last day.
 - The calendar is the sidebar's own. It stays on this PC and is never synced to the phone, Outlook, Teams or Google. It is included in backups.
 
 **Notes that follow your window** (Windows)
