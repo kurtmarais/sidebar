@@ -1206,7 +1206,7 @@ class TypesDialog(QDialog):
         lay.addWidget(hint)
         buttons = QHBoxLayout()
         add = QPushButton("Add type")
-        add.clicked.connect(self.add)
+        add.clicked.connect(lambda: self.add())
         close = QPushButton("Close")
         close.setProperty("primary", True)
         close.clicked.connect(self.accept)

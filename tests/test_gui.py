@@ -690,3 +690,16 @@ def test_calendar_types_add_rename_delete(app, win, monkeypatch):
     dlg.delete(key)
     assert key not in TYPES and win.db.calendar_entry(e.id).category == ""
     calendar_panel.set_types({})
+
+
+def test_add_type_button_asks_for_a_name(app, win, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    from sidebar_app import calendar_panel
+    from sidebar_app.calendar_panel import TYPES, TypesDialog
+    monkeypatch.setattr(calendar_panel.dialogs, "ask_text", lambda *a, **k: "School")
+    dlg = TypesDialog(win, win.calendar)
+    next(b for b in dlg.findChildren(QPushButton) if b.text() == "Add type").click()
+    assert "School" in [t.label for t in TYPES.values()]
+    assert dlg.table.rowCount() == 3
+    calendar_panel.set_types({})

@@ -61,7 +61,7 @@ tests/                 pytest (offscreen Qt), fake_supabase.py, Playwright (Node
 
 ## Testing
 
-- Run `python -m pytest`: 103 tests. GUI tests use offscreen Qt. Sync tests use `tests/fake_supabase.py` (it mimics auth, PostgREST, the newest-wins trigger, row-level security, and a missing `starred` column). Phone tests drive headless Chromium through Node Playwright with real touch input (`tests/phone_e2e.js`, `tests/phone_gestures.js`).
+- Run `python -m pytest`: 104 tests. GUI tests use offscreen Qt. Sync tests use `tests/fake_supabase.py` (it mimics auth, PostgREST, the newest-wins trigger, row-level security, and a missing `starred` column). Phone tests drive headless Chromium through Node Playwright with real touch input (`tests/phone_e2e.js`, `tests/phone_gestures.js`).
 - The Supabase SQL was verified against local Postgres 16 with stubbed `auth` and roles.
 - This cloud environment cannot reach `supabase.co`, so live-project checks have to be run by the user.
 
