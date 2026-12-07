@@ -7,6 +7,7 @@ application shutting down cleanly.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -53,7 +54,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "calendar_lead_days": 3,      # default heads-up for new calendar notes
     "calendar_last_color": "blue",  # colour of the last calendar note added
     "sa_holidays": True,          # show South African public holidays in the calendar
-    "holiday_prefs": {},          # built-in holidays: {"hidden": [names], "colors": {name: colour}}
+    "holiday_prefs": {},
+    "calendar_types": {},         # your own calendar types and changes to the built-in ones          # built-in holidays: {"hidden": [names], "colors": {name: colour}}
 }
 
 
@@ -153,6 +155,14 @@ CAL_CATEGORIES: dict[str, tuple[str, str]] = {
     "birthday": ("Birthday", "pink"),
     "holiday": ("Public holiday", "red"),
 }
+
+
+_CATEGORY_KEY = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+def valid_category(key: object) -> str:
+    """A calendar type key as stored ("" when it isn't one)."""
+    return key if isinstance(key, str) and _CATEGORY_KEY.match(key) else ""
 
 
 def _same_day_in(d: date, year: int) -> date:
@@ -696,7 +706,7 @@ class Database:
                 "created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (uuid.uuid4().hex, day.isoformat(), end, text, color, lead_days,
                  "yearly" if repeat == "yearly" else None,
-                 category if category in CAL_CATEGORIES else "", now, now))
+                 valid_category(category), now, now))
         return self.calendar_entry(cur.lastrowid)  # type: ignore[return-value]
 
     def update_calendar_entry(self, entry_id: int, **fields: Any) -> None:
@@ -704,8 +714,8 @@ class Database:
                    if k in ("day", "end_day", "text", "color", "lead_days", "repeat", "category")}
         if "repeat" in allowed and allowed["repeat"] != "yearly":
             allowed["repeat"] = None
-        if "category" in allowed and allowed["category"] not in CAL_CATEGORIES:
-            allowed["category"] = ""
+        if "category" in allowed:
+            allowed["category"] = valid_category(allowed["category"])
         for k in ("day", "end_day"):
             if isinstance(allowed.get(k), date):
                 allowed[k] = allowed[k].isoformat()
@@ -720,6 +730,12 @@ class Database:
         cols = ", ".join(f"{k} = ?" for k in allowed)
         with self.conn:
             self.conn.execute(f"UPDATE calendar_entries SET {cols} WHERE id = ?", (*allowed.values(), entry_id))
+
+    def clear_calendar_category(self, key: str) -> None:
+        """A calendar type was deleted: its entries keep everything else."""
+        with self.conn:
+            self.conn.execute("UPDATE calendar_entries SET category = '', updated_at = ? WHERE category = ?",
+                              (time.time(), key))
 
     def delete_calendar_entry(self, entry_id: int) -> None:
         with self.conn:
@@ -828,7 +844,7 @@ class Database:
                     (uid, day, end, str(e.get("text") or ""), str(e.get("color") or "blue"),
                      e.get("lead_days") if isinstance(e.get("lead_days"), int) else None,
                      "yearly" if e.get("repeat") == "yearly" else None,
-                     e.get("category") if e.get("category") in CAL_CATEGORIES else "",
+                     valid_category(e.get("category")),
                      e.get("created_at", now), e.get("updated_at", now)))
                 have.add(uid)
         return added

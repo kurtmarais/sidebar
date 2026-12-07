@@ -648,5 +648,45 @@ def test_events_list_types_colours_and_holidays(app, win, monkeypatch):
     assert date(2027, 5, 2) in win.calendar.grid.holidays            # your own Workers' Day
 
     # Filter to birthdays only.
-    dlg.filter.setCurrentIndex(1)
+    dlg.filter.setCurrentIndex(dlg.filter.findData("birthday"))
     assert {e.text for e in dlg.entries} == {"Anna", "Dentist"}
+
+
+def test_calendar_types_add_rename_delete(app, win, monkeypatch):
+    from datetime import date
+
+    from sidebar_app import calendar_panel
+    from sidebar_app.calendar_panel import TYPES, EntryDialog, EventsDialog, TypesDialog
+    dlg = TypesDialog(win, win.calendar)
+    key = dlg.add("Anniversary")
+    row = list(dlg.types).index(key)
+    dlg.table.cellWidget(row, 1).setCurrentIndex(list(calendar_panel.CARD_COLORS).index("purple"))
+    dlg.table.cellWidget(row, 2).setChecked(True)
+    assert TYPES[key].label == "Anniversary" and TYPES[key].color == "purple" and TYPES[key].yearly
+    assert win.db.get_setting("calendar_types")[key]["label"] == "Anniversary"
+
+    # Shown in the add dialog, and choosing it sets colour and yearly repeat.
+    add = EntryDialog(win, date(2026, 6, 1), None, 3)
+    add.category.setCurrentIndex(add.category.findData(key))
+    v = add.values()
+    assert (v["category"], v["color"], v["repeat"]) == (key, "purple", "yearly")
+    e = win.db.add_calendar_entry(**v)
+    assert win.db.calendar_entry(e.id).category == key
+
+    # Rename in place; the events list uses the new name.
+    dlg.table.item(row, 0).setText("Wedding anniversary")
+    assert TYPES[key].label == "Wedding anniversary"
+    events = EventsDialog(win, win.calendar, 2026)
+    assert events.filter.findText("Wedding anniversary") >= 0
+
+    # The built-in Public holiday colour also colours the built-in holidays.
+    hol = list(dlg.types).index("holiday")
+    dlg.table.cellWidget(hol, 1).setCurrentIndex(list(calendar_panel.CARD_COLORS).index("orange"))
+    win.calendar.select(date(2026, 12, 25))
+    assert win.calendar.grid.holidays[date(2026, 12, 25)] == calendar_panel.card_accent("orange")
+
+    # Deleting the type keeps its entries, without a type.
+    monkeypatch.setattr(calendar_panel.dialogs, "message", lambda *a, **k: "Delete")
+    dlg.delete(key)
+    assert key not in TYPES and win.db.calendar_entry(e.id).category == ""
+    calendar_panel.set_types({})

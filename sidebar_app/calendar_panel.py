@@ -8,12 +8,13 @@ card dragged onto a day gets that day as its due date.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Callable
 
 from PySide6.QtCore import QLocale, QPoint, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel,
     QAbstractItemView, QHeaderView, QMenu, QPlainTextEdit, QPushButton, QSpinBox, QTableWidget,
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from . import dialogs, holidays_za
 from .cards import CARD_MIME
-from .storage import CAL_CATEGORIES, CalEntry
+from .storage import CAL_CATEGORIES, CalEntry, valid_category
 from .theme import CARD_COLORS, Palette, blend, card_accent, make_icon
 
 ROW_H = 24
@@ -71,10 +72,66 @@ def range_text(start: date, end: date, today: date) -> str:
     return f"{start.day} {start:%b} – {end.day} {end:%b}"
 
 
+@dataclass
+class CalType:
+    label: str
+    color: str          # "" = no colour of its own
+    yearly: bool        # new entries of this type repeat every year
+    builtin: bool = False
+
+
+BUILTIN_TYPES = ("", "birthday", "holiday")
+
+# The calendar types in use: the built-in ones plus your own (setting
+# "calendar_types"). Kept here so every list shows the same names.
+TYPES: dict[str, CalType] = {k: CalType(label, color, bool(k), True)
+                             for k, (label, color) in CAL_CATEGORIES.items()}
+
+
+def load_types(saved: object) -> dict[str, CalType]:
+    """Built-in types with your changes, then your own types, from the
+    ``calendar_types`` setting ({key: {"label", "color", "yearly"}})."""
+    saved = saved if isinstance(saved, dict) else {}
+    out = {}
+    for k, (label, color) in CAL_CATEGORIES.items():
+        t = saved.get(k) if k else None
+        t = t if isinstance(t, dict) else {}
+        out[k] = CalType(label, str(t.get("color") or color), bool(t.get("yearly", bool(k))), True)
+    for k, t in saved.items():
+        if k in out or not valid_category(k) or not isinstance(t, dict) or not str(t.get("label", "")).strip():
+            continue
+        out[k] = CalType(str(t["label"]).strip(), str(t.get("color") or ""), bool(t.get("yearly")))
+    return out
+
+
+def set_types(saved: object) -> dict[str, CalType]:
+    TYPES.clear()
+    TYPES.update(load_types(saved))
+    return TYPES
+
+
+def save_types(types: dict[str, CalType]) -> dict:
+    """The ``calendar_types`` setting for ``types``."""
+    out = {}
+    for k, t in types.items():
+        if not k:
+            continue
+        if t.builtin:
+            out[k] = {"color": t.color, "yearly": t.yearly}
+        else:
+            out[k] = {"label": t.label, "color": t.color, "yearly": t.yearly}
+    return out
+
+
+def type_label(key: str) -> str:
+    t = TYPES.get(key) if key else None
+    return t.label if t else ""
+
+
 def entry_title(e: CalEntry, full: bool = False) -> str:
     """Title for lists; a birthday shows the age it turns when the first year is known."""
     text = e.text.strip() if full else e.headline
-    title = text or ("Marked" if not e.category else CAL_CATEGORIES[e.category][0])
+    title = text or (type_label(e.category) or "Marked")
     if e.category == "birthday" and e.yearly and e.years > 0:
         title += f" ({e.years})"
     return title
@@ -106,7 +163,7 @@ def builtin_holidays(start: date, end: date, prefs: dict, own: list[CalEntry],
         if any(e.date == d and (e.category == "holiday" or e.headline.casefold() == name.casefold())
                for e in own):
             continue
-        out.append(CalEntry(-1, name, d.isoformat(), name, colors.get(holidays_za.base_name(name), "red"),
+        out.append(CalEntry(-1, name, d.isoformat(), name, colors.get(holidays_za.base_name(name), TYPES["holiday"].color or "red"),
                             repeat="yearly" if holidays_za.same_date_every_year(name) else None,
                             category="holiday"))
     return out
@@ -329,9 +386,10 @@ class EntryDialog(QDialog):
     """Add or edit a calendar note. ``deleted`` is set when Delete is pressed."""
 
     def __init__(self, parent: QWidget | None, day: date, entry: CalEntry | None, default_lead: int,
-                 default_color: str = "blue"):
+                 default_color: str = "blue", edit_types: Callable[[QWidget], None] | None = None):
         super().__init__(parent)
         self.deleted = False
+        self.edit_types = edit_types
         self.setWindowTitle("Edit calendar note" if entry else "Add to calendar")
         self.setMinimumWidth(360)
         lay = QVBoxLayout(self)
@@ -375,13 +433,18 @@ class EntryDialog(QDialog):
         cat_row = QHBoxLayout()
         cat_row.addWidget(QLabel("Type"))
         self.category = QComboBox()
-        for key, (label, _c) in CAL_CATEGORIES.items():
-            self.category.addItem(label, key)
-        self.category.setCurrentIndex(max(0, self.category.findData(entry.category if entry else "")))
+        self._fill_types(entry.category if entry else "")
         self.repeat = QCheckBox("Repeat every year")
         self.repeat.setChecked(bool(entry and entry.yearly))
         self.category.currentIndexChanged.connect(self._category_changed)
         cat_row.addWidget(self.category)
+        if edit_types is not None:
+            types_btn = QPushButton("Types…")
+            types_btn.setProperty("flat", True)
+            types_btn.setCursor(Qt.PointingHandCursor)
+            types_btn.setToolTip("Add, rename or recolour types")
+            types_btn.clicked.connect(self._edit_types)
+            cat_row.addWidget(types_btn)
         cat_row.addWidget(self.repeat)
         cat_row.addStretch(1)
         lay.addLayout(cat_row)
@@ -418,12 +481,26 @@ class EntryDialog(QDialog):
         lay.addWidget(box)
         self.text.setFocus()
 
+    def _fill_types(self, current: str) -> None:
+        self.category.blockSignals(True)
+        self.category.clear()
+        for key, t in TYPES.items():
+            self.category.addItem(make_icon("dot", card_accent(t.color)) if t.color else QIcon(), t.label, key)
+        self.category.setCurrentIndex(max(0, self.category.findData(current)))
+        self.category.blockSignals(False)
+
+    def _edit_types(self) -> None:
+        current = self.category.currentData()
+        self.edit_types(self)
+        self._fill_types(current if current in TYPES else "")
+
     def _category_changed(self, _i: int) -> None:
-        """Birthdays and public holidays repeat yearly and get their own colour."""
-        key = self.category.currentData()
-        if key:
-            self.repeat.setChecked(True)
-            self.color.setCurrentIndex(max(0, self.color.findData(CAL_CATEGORIES[key][1])))
+        """A type brings its own colour, and repeats yearly if it is set to."""
+        t = TYPES.get(self.category.currentData() or "")
+        if self.category.currentData() and t:
+            self.repeat.setChecked(t.yearly)
+            if t.color:
+                self.color.setCurrentIndex(max(0, self.color.findData(t.color)))
 
     def _range_toggled(self, on: bool) -> None:
         self.end.setEnabled(on)
@@ -536,6 +613,7 @@ class CalendarPanel(QFrame):
         bl.addLayout(self.items_box)
         lay.addWidget(self.body)
 
+        set_types(get_setting("calendar_types"))
         self.is_open = bool(get_setting("calendar_open"))
         self.body.setVisible(self.is_open)
         self.apply_theme(p)
@@ -565,7 +643,7 @@ class CalendarPanel(QFrame):
     def add_entry(self, d: date) -> None:
         self.grid.selected = d
         dlg = EntryDialog(self.window(), d, None, int(self.get_setting("calendar_lead_days") or 0),
-                          str(self.get_setting("calendar_last_color") or "blue"))
+                          str(self.get_setting("calendar_last_color") or "blue"), self.edit_types)
         if dialogs.run(dlg) != QDialog.DialogCode.Accepted:
             self.refresh()
             return
@@ -582,7 +660,7 @@ class CalendarPanel(QFrame):
         if entry is None:
             return False
         dlg = EntryDialog(parent or self.window(), entry.date, entry,
-                          int(self.get_setting("calendar_lead_days") or 0))
+                          int(self.get_setting("calendar_lead_days") or 0), edit_types=self.edit_types)
         if dialogs.run(dlg) != QDialog.DialogCode.Accepted:
             return False
         if dlg.deleted:
@@ -670,11 +748,23 @@ class CalendarPanel(QFrame):
         return new
 
     def edit_holiday(self, e: CalEntry, parent: QWidget | None = None) -> bool:
-        dlg = EntryDialog(parent or self.window(), e.date, e, int(self.get_setting("calendar_lead_days") or 0))
+        dlg = EntryDialog(parent or self.window(), e.date, e, int(self.get_setting("calendar_lead_days") or 0),
+                          edit_types=self.edit_types)
         if dialogs.run(dlg) != QDialog.DialogCode.Accepted:
             return False
         self.adopt_holiday(e, **dlg.values())
         return True
+
+    def edit_types(self, parent: QWidget | None = None) -> None:
+        dialogs.run(TypesDialog(parent or self.window(), self))
+        self.changed.emit()
+        self.refresh()
+
+    def save_types(self, types: dict[str, CalType], deleted: str | None = None) -> None:
+        if deleted:
+            self.db.clear_calendar_category(deleted)
+        self.put_setting("calendar_types", save_types(types))
+        set_types(self.get_setting("calendar_types"))
 
     def open_events(self) -> None:
         dlg = EventsDialog(self.window(), self, self.grid.year)
@@ -737,8 +827,8 @@ class CalendarPanel(QFrame):
         self.day_label.setText(f"{label} · {short_day(d, today)}" if label else short_day(d, today))
         for e in entries:
             notes = []
-            if e.category:
-                notes.append(CAL_CATEGORIES[e.category][0])
+            if type_label(e.category):
+                notes.append(type_label(e.category))
             elif e.yearly:
                 notes.append("every year")
             if e.is_range:
@@ -814,8 +904,6 @@ class EventsDialog(QDialog):
     """Every event in a year as a list: change type and colour in place,
     edit, delete, and edit, recolour or hide the built-in public holidays."""
 
-    FILTERS = (("All types", None), ("Birthdays", "birthday"), ("Public holidays", "holiday"),
-               ("No type", ""))
     COLUMNS = ("Date", "Name", "Type", "Colour", "Repeats")
 
     def __init__(self, parent: QWidget | None, panel: "CalendarPanel", year: int):
@@ -845,8 +933,7 @@ class EventsDialog(QDialog):
         top.addStretch(1)
         top.addWidget(QLabel("Show"))
         self.filter = QComboBox()
-        for label, key in self.FILTERS:
-            self.filter.addItem(label, key)
+        self._fill_filter()
         self.filter.currentIndexChanged.connect(lambda _i: self.reload())
         top.addWidget(self.filter)
         lay.addLayout(top)
@@ -878,6 +965,9 @@ class EventsDialog(QDialog):
         self.delete_btn = QPushButton("Delete")
         self.show_btn = QPushButton("Show again")
         self.show_btn.setToolTip("Show the selected hidden public holidays again")
+        self.types_btn = QPushButton("Types…")
+        self.types_btn.setToolTip("Add, rename, recolour or delete types")
+        self.types_btn.clicked.connect(self.edit_types)
         close = QPushButton("Close")
         close.setProperty("primary", True)
         self.add_btn.clicked.connect(self.add)
@@ -888,11 +978,28 @@ class EventsDialog(QDialog):
         for b in (self.add_btn, self.edit_btn, self.delete_btn, self.show_btn):
             buttons.addWidget(b)
         buttons.addStretch(1)
+        buttons.addWidget(self.types_btn)
         buttons.addWidget(close)
         lay.addLayout(buttons)
         self.reload()
 
     # ------------------------------------------------------------ contents
+    def _fill_filter(self) -> None:
+        current = self.filter.currentData() if self.filter.count() else None
+        self.filter.blockSignals(True)
+        self.filter.clear()
+        self.filter.addItem("All types", None)
+        for k, t in TYPES.items():
+            self.filter.addItem("No type" if not k else t.label, k)
+        i = self.filter.findData(current)
+        self.filter.setCurrentIndex(i if current is not None and i >= 0 else 0)
+        self.filter.blockSignals(False)
+
+    def edit_types(self) -> None:
+        self.panel.edit_types(self)
+        self._fill_filter()
+        self.reload()
+
     def set_year(self, year: int) -> None:
         self.year = year
         self.reload()
@@ -938,8 +1045,8 @@ class EventsDialog(QDialog):
                 self.table.setItem(i, col, item)
 
             kind = QComboBox()
-            for k, (label, _c) in CAL_CATEGORIES.items():
-                kind.addItem(label, k)
+            for k, t in TYPES.items():
+                kind.addItem(make_icon("dot", card_accent(t.color)) if t.color else QIcon(), t.label, k)
             kind.setCurrentIndex(max(0, kind.findData(e.category)))
             kind.currentIndexChanged.connect(lambda _i, ent=e, w=kind: self.set_type([ent], w.currentData()))
             self.table.setCellWidget(i, 2, kind)
@@ -981,8 +1088,12 @@ class EventsDialog(QDialog):
             if e.category == key:
                 continue
             fields: dict = {"category": key}
-            if key:
-                fields.update(repeat="yearly", color=CAL_CATEGORIES[key][1])
+            t = TYPES.get(key)
+            if key and t:
+                if t.yearly:
+                    fields["repeat"] = "yearly"
+                if t.color:
+                    fields["color"] = t.color
             if e.id < 0:
                 fields.pop("repeat", None)
                 self.panel.adopt_holiday(e, **fields)
@@ -1001,7 +1112,7 @@ class EventsDialog(QDialog):
     def add(self) -> None:
         day = date.today() if date.today().year == self.year else date(self.year, 1, 1)
         dlg = EntryDialog(self, day, None, int(self.panel.get_setting("calendar_lead_days") or 0),
-                          str(self.panel.get_setting("calendar_last_color") or "blue"))
+                          str(self.panel.get_setting("calendar_last_color") or "blue"), self.panel.edit_types)
         key = self.filter.currentData()
         if key:
             dlg.category.setCurrentIndex(max(0, dlg.category.findData(key)))
@@ -1050,8 +1161,10 @@ class EventsDialog(QDialog):
         if len(rows) == 1:
             menu.addAction("Edit…", lambda: self.edit_row(rows[0]))
         types = menu.addMenu("Type")
-        for k, (label, _c) in CAL_CATEGORIES.items():
-            types.addAction(label, lambda k=k: self.set_type(entries, k))
+        for k, t in TYPES.items():
+            types.addAction(t.label, lambda k=k: self.set_type(entries, k))
+        types.addSeparator()
+        types.addAction("Edit types…", self.edit_types)
         colours = menu.addMenu("Colour")
         for k, (label, hex_) in CARD_COLORS.items():
             colours.addAction(make_icon("dot", hex_), label, lambda k=k: self.set_color(entries, k))
@@ -1061,6 +1174,118 @@ class EventsDialog(QDialog):
         if any(r in self.hidden for r in rows):
             menu.addAction("Show again", lambda: self.show_rows(rows))
         menu.exec(self.table.viewport().mapToGlobal(pos))
+
+
+class TypesDialog(QDialog):
+    """Your calendar types: add, rename, recolour, set whether new entries of
+    the type repeat every year, delete. Birthday and Public holiday can be
+    recoloured but not renamed or deleted."""
+
+    COLUMNS = ("Name", "Colour", "Every year", "")
+
+    def __init__(self, parent: QWidget | None, panel: "CalendarPanel"):
+        super().__init__(parent)
+        self.panel = panel
+        self.types = {k: replace(t) for k, t in TYPES.items() if k}
+        self.setWindowTitle("Calendar types")
+        self.setMinimumSize(480, 320)
+        lay = QVBoxLayout(self)
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.itemChanged.connect(self._renamed)
+        lay.addWidget(self.table, 1)
+        hint = QLabel("A type's colour is used for new entries of that type; with Every year ticked "
+                      "they repeat yearly. Deleting a type keeps its entries, without a type.")
+        hint.setProperty("muted", True)
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        buttons = QHBoxLayout()
+        add = QPushButton("Add type")
+        add.clicked.connect(self.add)
+        close = QPushButton("Close")
+        close.setProperty("primary", True)
+        close.clicked.connect(self.accept)
+        buttons.addWidget(add)
+        buttons.addStretch(1)
+        buttons.addWidget(close)
+        lay.addLayout(buttons)
+        self.reload()
+
+    def reload(self) -> None:
+        self.table.blockSignals(True)
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(self.types))
+        for i, (k, t) in enumerate(self.types.items()):
+            name = QTableWidgetItem(t.label)
+            name.setData(Qt.UserRole, k)
+            if t.builtin:
+                name.setFlags(name.flags() & ~Qt.ItemIsEditable)
+                name.setToolTip("Built in: can be recoloured but not renamed")
+            else:
+                name.setToolTip("Double-click to rename")
+            self.table.setItem(i, 0, name)
+            colour = QComboBox()
+            for ck, (label, hex_) in CARD_COLORS.items():
+                colour.addItem(make_icon("dot", hex_), label, ck)
+            colour.setCurrentIndex(max(0, colour.findData(t.color or "blue")))
+            colour.currentIndexChanged.connect(lambda _i, key=k, w=colour: self._set(key, color=w.currentData()))
+            self.table.setCellWidget(i, 1, colour)
+            yearly = QCheckBox()
+            yearly.setChecked(t.yearly)
+            yearly.toggled.connect(lambda on, key=k: self._set(key, yearly=on))
+            self.table.setCellWidget(i, 2, yearly)
+            if not t.builtin:
+                delete = QToolButton()
+                delete.setIcon(make_icon("close", self.panel.p.muted))
+                delete.setToolTip("Delete this type")
+                delete.clicked.connect(lambda _=False, key=k: self.delete(key))
+                self.table.setCellWidget(i, 3, delete)
+        self.table.blockSignals(False)
+
+    def _save(self, deleted: str | None = None) -> None:
+        self.panel.save_types({"": TYPES[""], **self.types}, deleted)
+
+    def _set(self, key: str, **fields) -> None:
+        for name, value in fields.items():
+            setattr(self.types[key], name, value)
+        self._save()
+
+    def _renamed(self, item: QTableWidgetItem) -> None:
+        key = item.data(Qt.UserRole)
+        label = item.text().strip()
+        if key in self.types and not self.types[key].builtin:
+            if label:
+                self._set(key, label=label)
+            else:
+                item.setText(self.types[key].label)
+
+    def add(self, label: str | None = None) -> str | None:
+        if label is None:
+            label = dialogs.ask_text(self, "New type", "Type name:")
+        label = (label or "").strip()
+        if not label:
+            return None
+        key = "t_" + uuid.uuid4().hex[:10]
+        self.types[key] = CalType(label, "blue", False)
+        self._save()
+        self.reload()
+        return key
+
+    def delete(self, key: str) -> None:
+        t = self.types.get(key)
+        if t is None or t.builtin:
+            return
+        if dialogs.message(self, "Delete type", f"Delete the type “{t.label}”? Its entries stay, without a type.",
+                           "question", ("Delete", "Cancel")) != "Delete":
+            return
+        del self.types[key]
+        self._save(deleted=key)
+        QTimer.singleShot(0, self.reload)
 
 
 class UpcomingBox(QFrame):
