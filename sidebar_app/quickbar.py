@@ -164,7 +164,8 @@ class Tile(QFrame):
         self.button.setToolTip(tooltip)
         self.setToolTip(tooltip + "\nRight-click for options")
         border = p.accent if active else p.panel_border
-        bg = blend(p.surface, p.accent, 0.08) if active else p.surface
+        # On: a clear warm-grey tint (the accent) so it is obvious at a glance.
+        bg = blend(p.surface, p.accent, 0.24) if active else p.surface
         self.setStyleSheet(f"#tile {{ background: {bg}; border: 1px solid {border}; border-radius: 12px; }}")
 
     def apply_theme(self, p: Palette) -> None:

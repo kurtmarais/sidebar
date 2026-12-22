@@ -128,6 +128,7 @@ def stylesheet(p: Palette) -> str:
     }}
     QLineEdit:hover, QTextEdit:hover, QPlainTextEdit:hover {{ border: 1px solid {p.panel_border}; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus {{ border: 1px solid {p.strip}; }}
+    #clock {{ color: {p.text}; font-weight: 600; font-size: 9.5pt; }}
     #search {{
         background: {p.surface};
         border: 1px solid {p.panel_border};

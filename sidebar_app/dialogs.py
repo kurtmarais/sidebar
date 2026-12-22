@@ -118,7 +118,8 @@ def ask_text(parent: QWidget | None, title: str, label: str, text: str = "") -> 
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent: QWidget | None, settings: dict, data_dir: str):
+    def __init__(self, parent: QWidget | None, settings: dict, data_dir: str, sync_text: str = "",
+                 sync_detail: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Sidebar settings")
         self.setMinimumWidth(400)
@@ -257,6 +258,12 @@ class SettingsDialog(QDialog):
         path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         path.setWordWrap(True)
         lay.addWidget(path)
+        self.sync_label = QLabel(f"Phone sync: {sync_text}" if sync_text else "Phone sync: off")
+        self.sync_label.setProperty("muted", True)
+        self.sync_label.setWordWrap(True)
+        if sync_detail:
+            self.sync_label.setToolTip(sync_detail)
+        lay.addWidget(self.sync_label)
         lay.addWidget(_buttons(self, "Save"))
 
     def _browse_app(self) -> None:

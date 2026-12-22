@@ -1,6 +1,6 @@
 # Sidebar
 
-A sticky-notes sidebar for the Windows desktop. It hides as a thin notch on the edge of the screen and slides out the moment you need it. Open, the panel is attached to the screen edge: rounded on the inside, curving out into the edge at the top and bottom, and it bulges out of the strip and pours up and down as it opens. The dark theme is graphite with a warm grey accent. Notes are separate cards, not one long list, and everything is saved locally as you type, so nothing is lost when the PC is switched off.
+A sticky-notes sidebar for the Windows desktop. It hides as a thin notch on the edge of the screen and slides out the moment you need it. Open, the panel is attached to the screen edge: rounded on the inside, curving out into the edge at the top and bottom, and it bulges out of the strip and pours up and down as it opens. The dark theme is graphite with a warm grey accent. The footer shows the PC's time with seconds (Windows' own clock hides them); phone sync status is at the bottom of Settings. Notes are separate cards, not one long list, and everything is saved locally as you type, so nothing is lost when the PC is switched off.
 
 The design and feature set follow [Notiq](https://notiq-app.com/), without its AI, voice and cloud-calendar features. There is no account, no cloud and no network access.
 

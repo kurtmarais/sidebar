@@ -728,3 +728,23 @@ def test_typed_entries_colour_the_day_number(app, win):
     assert h[date(2027, 2, 10)] == card_accent("pink")
     assert date(2027, 2, 15) not in h
     assert all(h[date(2027, 2, d)] == card_accent("teal") for d in (20, 21, 22))
+
+
+def test_footer_clock_and_sync_in_settings(app, win, monkeypatch):
+    import re
+
+    from sidebar_app import dialogs
+    assert re.fullmatch(r"\d\d:\d\d:\d\d", win.clock_label.text())
+    assert win.clock_timer.isActive() and win.clock_timer.interval() <= 1005
+    win._sync_status("Synced 14:30", "Last sync 14:30:05")
+    win.refresh_count()
+    assert "Synced" not in win.count_label.text()
+    seen = {}
+
+    def fake_run(dlg):
+        seen["text"] = dlg.sync_label.text()
+        return 0
+    monkeypatch.setattr(dialogs, "run", fake_run)
+    monkeypatch.setattr(win.syncer, "enabled", lambda: True)
+    win.open_settings()
+    assert seen["text"] == "Phone sync: Synced 14:30"

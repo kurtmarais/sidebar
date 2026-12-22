@@ -239,6 +239,7 @@ class SidebarWindow(QWidget):
         self.tray = None
         self._stale: set[int] = set()        # cards changed on the phone while being edited here
         self._sync_text = ""
+        self._sync_detail = ""
         self._defer_cards = defer_cards
         self._loading = False
         self._pending_cards: list[Card] = []
@@ -456,9 +457,17 @@ class SidebarWindow(QWidget):
         new_menu.addAction(make_icon("image", self.p.muted), "Image or file…", self.add_files_dialog)
         self.new_menu = new_menu
         self.new_btn.setMenu(new_menu)
+        self.clock_label = QLabel()                  # the PC's time with seconds (Windows hides them)
+        self.clock_label.setObjectName("clock")
+        self.clock_label.setToolTip("Time on this PC")
+        self.clock_timer = QTimer(self, singleShot=True)
+        self.clock_timer.timeout.connect(self._tick_clock)
         foot.addWidget(self.count_label, 1)
+        foot.addWidget(self.clock_label)
+        foot.addSpacing(8)
         foot.addWidget(self.new_btn)
         lay.addLayout(foot)
+        self._tick_clock()
 
         # Shortcuts
         QShortcut(QKeySequence("Ctrl+F"), self, self.focus_search)
@@ -523,9 +532,15 @@ class SidebarWindow(QWidget):
 
     # ------------------------------------------------------- phone sync
     def _sync_status(self, text: str, detail: str) -> None:
+        """Phone sync status; shown at the bottom of Settings."""
         self._sync_text = text
-        self.count_label.setToolTip(detail)
-        self.refresh_count()
+        self._sync_detail = detail
+
+    def _tick_clock(self) -> None:
+        now = datetime.now()
+        self.clock_label.setText(f"{now:%H:%M:%S}")
+        # Next tick just after the next whole second, so seconds never skip or lag.
+        self.clock_timer.start(1000 - now.microsecond // 1000 + 5)
 
     def open_sync(self) -> None:
         self.expand(activate=True)
@@ -800,10 +815,7 @@ class SidebarWindow(QWidget):
     def refresh_count(self) -> None:
         n = getattr(self, "_shown", 0)
         noun = {VIEW_ARCHIVE: "archived", VIEW_TODAY: "for today"}.get(self.list.view, "")
-        text = f"{n} note{'s' if n != 1 else ''} {noun}".strip()
-        if self._sync_text:
-            text += f"  ·  {self._sync_text}"
-        self.count_label.setText(text)
+        self.count_label.setText(f"{n} note{'s' if n != 1 else ''} {noun}".strip())
 
     def _update_today_count(self) -> None:
         today, now = datetime.now().date(), datetime.now()
@@ -1449,7 +1461,8 @@ class SidebarWindow(QWidget):
 
     def open_settings(self) -> None:
         self.expand(activate=True)
-        dlg = dialogs.SettingsDialog(self, self.s, str(self.data_dir))
+        sync = (self._sync_text or "Signed in, not synced yet") if self.syncer.enabled() else ""
+        dlg = dialogs.SettingsDialog(self, self.s, str(self.data_dir), sync, self._sync_detail)
         if dialogs.run(dlg) != QDialog.DialogCode.Accepted:
             return
         values = dlg.values()
