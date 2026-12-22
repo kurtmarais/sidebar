@@ -33,6 +33,7 @@ def win(app, tmp_path):
     w.env.secrets_available = True
     w.show()
     w.anim.setDuration(0)
+    w.anim_speed = 0
     yield w
     w.shutdown()
     w.close()
@@ -55,7 +56,16 @@ def test_expand_collapse_geometry(app, win):
     win.expand()
     pump(app)
     assert win.progress == 1.0 and win.geometry() == full
-    assert win.panel.isVisible() and win.mask().boundingRect().width() > pw
+    assert win.panel.isVisible() and win.mask().boundingRect().width() >= pw
+    # The open background sits against the screen edge, with room above and
+    # below for the curves that join it to the edge.
+    shape = win.shape_path(1.0).boundingRect()
+    assert round(shape.right()) == full.width() and round(shape.width()) == pw
+    area = win._panel_area()
+    assert shape.top() < area.top() and shape.bottom() > area.bottom()
+    # Half open: narrower than the panel, still attached to the edge.
+    half = win.shape_path(0.3).boundingRect()
+    assert half.width() < pw and round(half.right()) == full.width()
     win.collapse(force=True)
     pump(app)
     assert win.progress == 0.0 and win.geometry() == full
@@ -217,7 +227,8 @@ def test_strip_stays_put_while_opening(app, win, monkeypatch):
     win.progress = 0.5
     win._layout_children()
     full_top = win._full_rect().top()
-    assert full_top + win.strip.y() == expected_top
+    from sidebar_app.window import FLARE
+    assert full_top + win.strip.y() + FLARE == expected_top   # the notch adds its curves above
 
 
 def test_dialogs_open_beside_panel_and_on_top(app, win):

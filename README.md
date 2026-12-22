@@ -1,13 +1,13 @@
 # Sidebar
 
-A sticky-notes sidebar for the Windows desktop. It hides as a thin blue strip on the edge of the screen and slides out the moment you need it. Notes are separate cards, not one long list, and everything is saved locally as you type, so nothing is lost when the PC is switched off.
+A sticky-notes sidebar for the Windows desktop. It hides as a thin notch on the edge of the screen and slides out the moment you need it. Open, the panel is attached to the screen edge: rounded on the inside, curving out into the edge at the top and bottom, and it bulges out of the strip and pours up and down as it opens. The dark theme is graphite with a warm grey accent. Notes are separate cards, not one long list, and everything is saved locally as you type, so nothing is lost when the PC is switched off.
 
 The design and feature set follow [Notiq](https://notiq-app.com/), without its AI, voice and cloud-calendar features. There is no account, no cloud and no network access.
 
 ## Features
 
 **Opening and closing**
-- Rest the cursor on the blue strip for 0.3 s (adjustable up to 3 s) and the panel slides out. You can also click the strip, press **Ctrl+Shift+S** from any app, or click the tray icon.
+- Rest the cursor on the strip for 0.3 s (adjustable up to 3 s) and the panel slides out. You can also click the strip, press **Ctrl+Shift+S** from any app, or click the tray icon.
 - The panel slides away when the cursor leaves. It stays open while you are typing in a card, while a reminder is waiting, or while it is **pinned** (pin icon in the header).
 - Press and hold the strip for about half a second (it turns yellow), then drag it up or down to move it. A quick press-and-drag does nothing, so it can't be moved by accident. Drag the panel header to the other side of the screen, or to another monitor, and it snaps there.
 - The strip covers only part of the edge, so it never catches the cursor in screen corners or on window close buttons.

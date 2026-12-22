@@ -1,6 +1,6 @@
 """The edge-docked sidebar window.
 
-Collapsed, the window is only a thin blue strip on the screen edge.
+Collapsed, the window is only a thin strip on the screen edge.
 Resting the cursor on it (or clicking it, or Ctrl+Shift+S, or the tray
 icon) slides the panel out. The panel slides away again when the cursor
 leaves, unless it is pinned, you are typing in it, or a reminder is
@@ -20,8 +20,8 @@ from PySide6.QtCore import (
     QEasingCurve, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QCursor, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QPixmap, QRegion,
-    QShortcut,
+    QColor, QCursor, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
+    QRegion, QShortcut,
 )
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
@@ -42,9 +42,61 @@ from .cards import (
 from .storage import Card, Database
 from .theme import Palette, app_icon, make_icon, palette, stylesheet
 
-STRIP_W = 6        # collapsed width: the visible blue strip
-MARGIN = 8         # gap around the floating panel
-ANIM_MS = 220
+STRIP_W = 6        # collapsed width: the visible strip
+MARGIN = 8         # spare room on the inner side (the panel overshoots a little as it opens)
+CORNER = 10        # rounded corners on the side away from the screen edge
+FLARE = 10         # curves where the panel meets the screen edge
+VMARGIN = 16       # gap above and below the panel (room for the flares)
+ANIM_MS = 420      # opening; closing is quicker
+CLOSE_MS = 260
+
+
+def _clamp01(v: float) -> float:
+    return 0.0 if v < 0 else 1.0 if v > 1 else v
+
+
+def _out_cubic(t: float) -> float:
+    return 1 - (1 - t) ** 3
+
+
+def _out_back(t: float, s: float = 0.9) -> float:
+    """Ease out with a slight overshoot (the panel springs past its width)."""
+    t -= 1
+    return t * t * ((s + 1) * t + s) + 1
+
+
+class FluidBackground(QWidget):
+    """Paints the panel's background: a shape attached to the screen edge,
+    rounded away from the edge and curving out into it at the top and
+    bottom. While opening or closing it also paints a picture of the panel's
+    contents, clipped to the shape and fading in."""
+
+    def __init__(self, win: "SidebarWindow"):
+        super().__init__(win)
+        self.win = win
+        self.snapshot: QPixmap | None = None
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, _e):  # noqa: N802
+        win = self.win
+        if win.progress <= 0:
+            return
+        path = win.shape_path(win.progress)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillPath(path, QColor(win.p.panel))
+        p.setPen(QPen(QColor(win.p.panel_border), 1))
+        p.drawPath(path)
+        if win._sliding and self.snapshot is not None:
+            alpha = _clamp01((win.progress - 0.55) / 0.45)
+            if alpha > 0:
+                area = win._panel_area()
+                shift = round((1 - alpha) * 16) * (1 if win.edge == "right" else -1)
+                p.setClipPath(path)
+                p.setOpacity(alpha)
+                p.drawPixmap(area.left() + shift, area.top(), self.snapshot)
+        p.end()
+
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 MAX_CODE_BYTES = 512 * 1024
@@ -92,15 +144,20 @@ class EdgeStrip(QWidget):
         super().leaveEvent(e)
 
     def paintEvent(self, _e):  # noqa: N802
+        if self.win.progress > 0:
+            return            # the panel covers the edge; the strip still takes clicks
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         pal = self.win.p
-        color = QColor(pal.accent if self._dragging else pal.strip_hover if self._hover else pal.strip)
-        w = 6.0 if self._dragging else 4.0
-        x = self.width() - w if self.win.edge == "right" else 0.0
-        path = QPainterPath()
-        path.addRoundedRect(x, 0, w, self.height(), 2, 2)
+        # Same graphite as the panel (it is the panel, closed); lighter on hover,
+        # the accent while being moved.
+        color = QColor(pal.accent if self._dragging else pal.hover if self._hover else pal.panel)
+        # The notch: the panel's shape when closed, rounded on the inside and
+        # curving into the screen edge at both ends.
+        path = self.win.shape_path(0.0).translated(-self.x(), -self.y())
         p.fillPath(path, color)
+        p.setPen(QPen(QColor(pal.panel_border), 1))    # an edge, so it shows on dark wallpapers
+        p.drawPath(path)
 
     def mousePressEvent(self, e):  # noqa: N802
         if e.button() == Qt.LeftButton:
@@ -204,20 +261,19 @@ class SidebarWindow(QWidget):
         self.strip.clicked.connect(self._strip_clicked)
         self.strip.dragged.connect(self._strip_dragged)
         self.strip.drag_finished.connect(lambda: self.db.set_setting("strip_position", self.s["strip_position"]))
+        self.fluid = FluidBackground(self)
         self.panel = QFrame(self)
         self.panel.setObjectName("panel")
         # Style first: widgets created afterwards are styled once, instead of
         # every card being restyled when the sheet is applied at the end.
         QApplication.instance().setStyleSheet(stylesheet(self.p))
         self._build_panel()
-        self.ghost = QLabel(self)              # snapshot of the panel used while sliding
-        self.ghost.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.ghost.hide()
-        self._sliding = False
+        self._sliding = False                  # opening or closing: a picture of the panel is shown
+        self.anim_speed = 1.0                  # 0: no animation (tests set anim duration to 0)
 
         self.anim = QVariantAnimation(self)
         self.anim.setDuration(ANIM_MS)
-        self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim.setEasingCurve(QEasingCurve.Linear)     # shape_path() eases width and height itself
         self.anim.valueChanged.connect(lambda v: self._set_progress(float(v)))
         self.anim.finished.connect(self._anim_finished)
 
@@ -1078,31 +1134,65 @@ class SidebarWindow(QWidget):
         transparent and masked out, so it neither shows nor catches clicks."""
         return self._full_rect()
 
-    def _panel_x(self, progress: float) -> int:
-        """Panel x inside the window; it slides in from the screen edge."""
-        pw = int(self.s["panel_width"])
-        full_w = STRIP_W + MARGIN + pw
-        if self.edge == "right":
-            return round(full_w * (1.0 - progress))                 # open at 0
-        open_x, closed_x = STRIP_W + MARGIN, -pw
-        return round(closed_x + (open_x - closed_x) * progress)
-
     def _strip_local(self) -> QRect:
         strip = self._strip_rect()
         full = self._full_rect()
         x = full.width() - STRIP_W if self.edge == "right" else 0
         return QRect(x, strip.top() - full.top(), STRIP_W, strip.height())
 
+    def _notch_local(self) -> QRect:
+        """The closed notch: the strip plus the curves joining it to the edge."""
+        return self._strip_local().adjusted(0, -FLARE, 0, FLARE)
+
     def _panel_area(self) -> QRect:
-        """Where the open panel sits, in window coordinates."""
-        return QRect(self._panel_x(1.0), MARGIN, int(self.s["panel_width"]),
-                     max(0, self._full_rect().height() - 2 * MARGIN))
+        """Where the open panel sits, in window coordinates: against the screen edge."""
+        pw = int(self.s["panel_width"])
+        full = self._full_rect()
+        x = full.width() - pw if self.edge == "right" else 0
+        return QRect(x, VMARGIN, pw, max(0, full.height() - 2 * VMARGIN))
+
+    def shape_path(self, progress: float) -> QPainterPath:
+        """The panel background at ``progress`` (0 closed, 1 open). Opening, it
+        first bulges out of the strip, then spreads up and down along the edge."""
+        area = self._panel_area()
+        strip = self._strip_local()
+        wp = _out_back(_clamp01(progress / 0.75))
+        hp = _out_cubic(_clamp01((progress - 0.1) / 0.9))
+        width = min(area.width() + MARGIN, max(0.0, STRIP_W + (area.width() - STRIP_W) * wp))
+        height = strip.height() + (area.height() - strip.height()) * hp
+        cy = strip.center().y() + (area.center().y() - strip.center().y()) * hp
+        y0, y1 = cy - height / 2, cy + height / 2
+        r = max(0.0, min(CORNER, width / 2, height / 2))
+        fy = max(0.0, min(FLARE, height / 4))               # how far the curve runs along the edge
+        fx = max(0.0, min(FLARE, width - r))                # and how far into the screen
+        right = self.edge == "right"
+        edge = float(self._full_rect().width()) if right else 0.0
+        sign = -1.0 if right else 1.0
+
+        def x(v: float) -> float:                     # v: distance from the screen edge
+            return edge + sign * v
+
+        k = 0.5523                                     # circle approximation for cubic curves
+        path = QPainterPath()
+        path.moveTo(x(0), y0 - fy)
+        path.cubicTo(x(0), y0 - fy + fy * k, x(fx - fx * k), y0, x(fx), y0)
+        path.lineTo(x(width - r), y0)
+        path.cubicTo(x(width - r + r * k), y0, x(width), y0 + r - r * k, x(width), y0 + r)
+        path.lineTo(x(width), y1 - r)
+        path.cubicTo(x(width), y1 - r + r * k, x(width - r + r * k), y1, x(width - r), y1)
+        path.lineTo(x(fx), y1)
+        path.cubicTo(x(fx - fx * k), y1, x(0), y1 + fy - fy * k, x(0), y1 + fy)
+        path.closeSubpath()
+        return path
 
     def _active_region(self) -> QRegion:
         """The part of the window that is shown and receives the mouse."""
-        region = QRegion(self._strip_local())
+        region = QRegion(self._notch_local())
         if self.progress > 0 or self._sliding:
-            region = region.united(QRegion(self._panel_area()))
+            area = self._panel_area().adjusted(0, -FLARE, 0, FLARE)
+            if self._sliding:                        # room for the overshoot
+                area = area.adjusted(-MARGIN, 0, 0, 0) if self.edge == "right" else area.adjusted(0, 0, MARGIN, 0)
+            region = region.united(QRegion(area))
         return region
 
     def _apply_mask(self, force: bool = False) -> None:
@@ -1114,15 +1204,14 @@ class SidebarWindow(QWidget):
         return self.isVisible() and self._active_region().contains(self.mapFromGlobal(QCursor.pos()))
 
     def _layout_children(self) -> None:
-        self.strip.setGeometry(self._strip_local())
-        panel = self._panel_area()
-        if self._sliding:
-            self.panel.setGeometry(panel)
-            self.ghost.move(self._panel_x(self.progress), MARGIN)
-        else:
-            panel.moveLeft(self._panel_x(max(self.progress, 0.0)))
-            self.panel.setGeometry(panel)
+        self.strip.setGeometry(self._notch_local())
+        self.fluid.setGeometry(self.rect())
+        self.panel.setGeometry(self._panel_area())
+        if not self._sliding:
             self.panel.setVisible(self.progress > 0)
+        self.fluid.lower()
+        self.fluid.update()
+        self.strip.update()
         self.strip.raise_()
         self._apply_mask()
 
@@ -1133,14 +1222,15 @@ class SidebarWindow(QWidget):
     def _set_progress(self, value: float) -> None:
         self.progress = value
         if self._sliding:
-            self.ghost.move(self._panel_x(value), MARGIN)   # cheap: move a picture
+            self.fluid.update()                 # repaint the shape and the picture of the panel
             if value <= 0 and self._target == 0.0:
+                self.strip.update()
                 self._apply_mask()
         else:
             self._layout_children()
 
     def _snapshot(self) -> QPixmap:
-        """Picture of the panel with transparent rounded corners."""
+        """Picture of the panel's contents (its background is drawn by FluidBackground)."""
         dpr = self.devicePixelRatioF()
         size = self.panel.size()
         pix = QPixmap(max(1, round(size.width() * dpr)), max(1, round(size.height() * dpr)))
@@ -1159,15 +1249,14 @@ class SidebarWindow(QWidget):
             self.panel.layout().activate()
         snap = self._snapshot()
         if not snap.isNull():
-            self.ghost.setPixmap(snap)
-            self.ghost.resize(self.panel.size())
+            self.fluid.snapshot = snap
             self._sliding = True
             self.panel.hide()
-            self.ghost.move(self._panel_x(self.progress), MARGIN)
-            self.ghost.show()
-            self.ghost.raise_()
             self.strip.raise_()
+        self.strip.update()
         self._apply_mask()
+        if self.anim_speed:
+            self.anim.setDuration(round((ANIM_MS if target > self.progress else CLOSE_MS) * self.anim_speed))
         self.anim.setStartValue(self.progress)
         self.anim.setEndValue(target)
         self.anim.start()
@@ -1223,8 +1312,7 @@ class SidebarWindow(QWidget):
     def _end_slide(self) -> None:
         if self._sliding:
             self._sliding = False
-            self.ghost.hide()
-            self.ghost.clear()
+            self.fluid.snapshot = None
 
     def _anim_finished(self) -> None:
         self._end_slide()

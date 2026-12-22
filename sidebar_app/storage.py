@@ -389,7 +389,7 @@ class Database:
         self.add_card(
             work.id, "checklist", title="Getting started", color="yellow",
             content={"items": [
-                {"text": "Rest the cursor on the blue strip to open the sidebar", "done": True},
+                {"text": "Rest the cursor on the strip to open the sidebar", "done": True},
                 {"text": "Ctrl+Shift+S opens or closes it from any app", "done": False},
                 {"text": "+ New adds a note, checklist, code, links, secret…", "done": False},
                 {"text": "Drag files or paste a screenshot (Ctrl+V) onto the sidebar", "done": False},

@@ -49,21 +49,21 @@ class Palette:
     info: str
 
 
-DARK = Palette(
+DARK = Palette(                 # graphite with a warm grey accent
     name="dark",
-    panel="#0e1120",
-    panel_border="#262a38",
-    surface="#141723",
-    card_base="#171b2a",
+    panel="#202124",
+    panel_border="#36373b",
+    surface="#28292d",
+    card_base="#2c2d31",
     card_tint=0.10,
     text="#eef1fb",
-    muted="#9aa3bf",
-    hover="#232838",
-    selection="#2f4a8a",
-    accent="#fcc803",
-    accent_text="#1a1400",
-    strip="#3d7dff",
-    strip_hover="#6a9bff",
+    muted="#a7a9b0",
+    hover="#34353a",
+    selection="#45474d",
+    accent="#d6d3d1",
+    accent_text="#1c1a19",
+    strip="#b8b3ae",
+    strip_hover="#d6d3d1",
     danger="#ff6b6b",
     info="#6a9bff",
 )
@@ -109,11 +109,7 @@ def card_background(p: Palette, color: str) -> str:
 def stylesheet(p: Palette) -> str:
     return f"""
     QWidget {{ color: {p.text}; font-size: 10pt; }}
-    #panel {{
-        background: {p.panel};
-        border: 1px solid {p.panel_border};
-        border-radius: 14px;
-    }}
+    #panel {{ background: transparent; border: none; }}
     #panelTitle {{ font-size: 13pt; font-weight: 700; }}
     QLabel[muted="true"] {{ color: {p.muted}; font-size: 9pt; }}
     QLabel[section="true"] {{
