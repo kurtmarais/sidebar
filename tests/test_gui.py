@@ -748,3 +748,27 @@ def test_footer_clock_and_sync_in_settings(app, win, monkeypatch):
     monkeypatch.setattr(win.syncer, "enabled", lambda: True)
     win.open_settings()
     assert seen["text"] == "Phone sync: Synced 14:30"
+
+
+def test_startup_stays_a_notch_with_overdue_reminders(app, tmp_path):
+    """Reminders that came due while the app was closed don't open the panel
+    at start-up; they wait (tray message, banner, accent notch)."""
+    db = Database(tmp_path / "s.db")
+    board = db.boards()[0].id
+    card = db.add_card(board, "note", "Pay rent")
+    db.update_card(card.id, remind_at=time.time() - 3600)
+    w = SidebarWindow(db, tmp_path, defer_cards=True)
+    w.env.protect = w.env.unprotect = fake_protect
+    w.anim_speed = 0
+    w.anim.setDuration(0)
+    w.show()
+    pump(app, 40)
+    assert not w._loading
+    assert w._alerts == [card.id] and "reminder" in w._banners
+    assert w.progress == 0.0 and w._target == 0.0
+    w.expand()
+    pump(app)
+    assert w.progress == 1.0                 # opening shows the waiting reminder
+    w.shutdown()
+    w.close()
+    db.close()

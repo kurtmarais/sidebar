@@ -36,7 +36,7 @@ Dropping `.py`, `.js`, `.sql`, `.json` or `.txt` files creates a Code card.
 - Drag a card's grip to reorder it. Collapse a card to a one-line summary.
 - Card menu (**⋯**) options: colour, priority, due date, reminder, category, card type, link to window, copy text, mark done, delete.
 - **Due dates** show Today, Tomorrow or Overdue badges.
-- **Reminders** slide the sidebar out with **Got it!**, **Snooze** (5 min, 15 min, 1 hour, tomorrow 09:00) and **Focus**. An unanswered reminder keeps the sidebar open, comes back about a minute after you hide it, and survives restarts.
+- **Reminders** slide the sidebar out with **Got it!**, **Snooze** (5 min, 15 min, 1 hour, tomorrow 09:00) and **Focus**. An unanswered reminder keeps the sidebar open, comes back about a minute after you hide it, and survives restarts. At start-up the sidebar never opens by itself: reminders that came due while it was closed show a Windows notification and turn the notch warm grey until you open it.
 - **Today** view: notes that are overdue, or due or reminding you today or tomorrow.
 - **Archive** view: marking a card done (**✓** on hover) archives it, and **Restore** brings it back.
 - **Ctrl+F** searches titles, notes, checklist items, code, links and file names. Secret notes are searched by title only.

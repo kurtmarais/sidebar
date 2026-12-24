@@ -151,7 +151,8 @@ class EdgeStrip(QWidget):
         pal = self.win.p
         # Same graphite as the panel (it is the panel, closed); lighter on hover,
         # the accent while being moved.
-        color = QColor(pal.accent if self._dragging else pal.hover if self._hover else pal.panel)
+        waiting = bool(self.win._alerts)    # reminders waiting: the notch takes the accent
+        color = QColor(pal.accent if self._dragging or waiting else pal.hover if self._hover else pal.panel)
         # The notch: the panel's shape when closed, rounded on the inside and
         # curving into the screen edge at both ends.
         path = self.win.shape_path(0.0).translated(-self.x(), -self.y())
@@ -508,7 +509,7 @@ class SidebarWindow(QWidget):
         self.list.order = [c.id for c in self.db.cards() if c.id in self.list.widgets]
         self.refresh()
         self._apply_stale()           # phone changes that arrived while loading
-        self.check_reminders()        # reminders that came due while the app was closed
+        self.check_reminders(startup=True)   # reminders that came due while the app was closed
 
     def _make_widget(self, card: Card) -> CardWidget:
         w = CardWidget(card, self.env, self.list)
@@ -955,7 +956,10 @@ class SidebarWindow(QWidget):
             frame.deleteLater()
 
     # ----------------------------------------------------------- reminders
-    def check_reminders(self) -> None:
+    def check_reminders(self, startup: bool = False) -> None:
+        """New due reminders open the panel. At start-up (reminders that came
+        due while the app was closed) the sidebar stays a notch: the tray
+        message and the notch's accent colour say something is waiting."""
         due = [c for c in self.db.due_reminders() if c.id not in self._alerts]
         if not due:
             return
@@ -964,10 +968,12 @@ class SidebarWindow(QWidget):
             if self.tray is not None:
                 self.tray.showMessage("Reminder", c.title or "Untitled note", app_icon(), 8000)
         self._show_alert()
-        self.expand()
+        if not startup:
+            self.expand()
 
     def _show_alert(self) -> None:
         self._alerts = [cid for cid in self._alerts if cid in self.list.widgets]
+        self.strip.update()                 # the notch shows the accent while reminders wait
         if not self._alerts:
             self._hide_banner("reminder")
             return
